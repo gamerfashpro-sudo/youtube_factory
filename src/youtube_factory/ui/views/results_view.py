@@ -99,9 +99,10 @@ class ResultsView(QWidget):
         )
         self.clips_btn = GlassButton(ru.BTN_MAKE_ALL, "primary", "film")
         self.new_btn = GlassButton(ru.BTN_NEW_ANALYSIS, "secondary", "plus")
+        self.frames_btn = GlassButton(ru.BTN_SHOW_FRAMES, "secondary", "image", ru.TIP_SHOW_FRAMES)
         toolbar.addWidget(self.fav_filter)
         toolbar.addStretch(1)
-        for b in (self.json_btn, self.csv_btn, self.new_btn, self.clips_btn):
+        for b in (self.frames_btn, self.json_btn, self.csv_btn, self.new_btn, self.clips_btn):
             toolbar.addWidget(b)
         outer.addLayout(toolbar)
 
@@ -149,6 +150,10 @@ class ResultsView(QWidget):
         c.clip_done.connect(self._on_clip_done)
         c.clip_failed.connect(self._on_clip_failed)
         c.clips_finished.connect(self._on_clips_finished)
+        self.frames_btn.clicked.connect(self._frames_button_clicked)
+        c.frames_preparing.connect(self._on_frames_preparing)
+        c.frame_ready.connect(self._on_frame_ready)
+        c.frames_finished.connect(self._on_frames_finished)
 
     # --- data -------------------------------------------------------------
     def set_analysis(self, analysis: Analysis) -> None:
@@ -180,6 +185,7 @@ class ResultsView(QWidget):
         self._relayout()
         self.status_row.hide()
         self._update_clips_button()
+        self._load_cached_frames()
         self._play_entrance()
         for i, card in enumerate(c for c in self._cards if not c.isHidden()):
             card.score_ring.set_score(card.short.score, animate=True)
@@ -319,6 +325,7 @@ class ResultsView(QWidget):
                 card.clip_btn.setEnabled(not running and self._can_clip())
         self.clips_btn.updateGeometry()
         self.clips_btn.update()
+        self._update_frames_button()
 
     def _clips_button_clicked(self) -> None:
         if self._controller.clips_running:
@@ -347,6 +354,72 @@ class ResultsView(QWidget):
         self._set_status(ru.CLIP_WAITING)
         self.folder_btn.hide()
         self._update_clips_button()
+        self._fit_heights()
+
+    # --- preview frames -----------------------------------------------------
+    def _load_cached_frames(self) -> None:
+        """Pictures from an earlier run are shown at once, with no work and no network."""
+        if not self._analysis or not self._can_clip():
+            return
+        video = self._analysis.video
+        for card in self._cards:
+            card.set_frame_times(self._controller.frame_times(video, card.short))
+            frames = self._controller.cached_frames(video, card.short)
+            if any(frames):
+                card.show_frames(frames)
+
+    def _update_frames_button(self) -> None:
+        running = self._controller.frames_running
+        self.frames_btn.setVisible(self._can_clip())
+        self.frames_btn.setText(ru.BTN_STOP_FRAMES if running else ru.BTN_SHOW_FRAMES)
+        self.frames_btn.set_icon_name("close" if running else "image")
+        self.frames_btn.setEnabled(running or not self._controller.clips_running)
+
+    def _frames_button_clicked(self) -> None:
+        if self._controller.frames_running:
+            self._controller.cancel_frames()
+            self.frames_btn.setEnabled(False)
+            return
+        if not self._analysis:
+            return
+        shorts = [c.short for c in self._cards]
+        if not self._controller.start_frames(self._analysis.video, shorts, self._analysis.mode):
+            self.toast_requested.emit(ru.CLIPS_NEED_URL, True)
+            return
+        video = self._analysis.video
+        for card in self._cards:
+            card.set_frame_times(self._controller.frame_times(video, card.short))
+            card.show_frames(self._controller.cached_frames(video, card.short))
+            card.frames.set_loading(True)
+        self._set_status(ru.FRAMES_LOADING)
+        self._update_frames_button()
+        self._fit_heights()
+
+    def _on_frames_preparing(self, tool: str, fraction: float) -> None:
+        self._set_status(ru.FRAMES_PREPARING.format(tool=tool, percent=int(fraction * 100)))
+
+    def _on_frame_ready(self, short: Short, slot: int, path: str) -> None:
+        card = self._card_for(short)
+        if card:
+            card.set_frame(slot, path)
+
+    def _on_frames_finished(self, ok: int, failed: int, cancelled: bool, reason: str) -> None:
+        for card in self._cards:
+            card.frames.set_loading(False)
+            if not card.frames.has_frames():
+                card.frames.hide()
+        if cancelled:
+            message = ru.FRAMES_STOPPED
+        elif failed and not ok:
+            message = ru.FRAMES_FAILED.format(reason=reason or ru.ERR_UNKNOWN.rstrip(".").lower())
+        elif failed or reason:
+            message = ru.FRAMES_PARTIAL.format(reason=reason or "")
+        else:
+            message = ru.FRAMES_DONE
+        if not self._controller.clips_running:
+            self._set_status(message)
+        self.toast_requested.emit(message, bool(failed or reason) and not ok)
+        self._update_frames_button()
         self._fit_heights()
 
     def _set_status(self, text: str) -> None:

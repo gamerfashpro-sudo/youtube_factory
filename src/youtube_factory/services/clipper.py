@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from youtube_factory.data.paths import data_dir
 from youtube_factory.services import tools
 from youtube_factory.services.exporter import safe_filename
 
@@ -405,6 +406,21 @@ def resolve_streams(url: str, is_cancelled: Cancelled | None = None) -> list[Str
     return streams
 
 
+def _input_options(stream: Stream) -> list[str]:
+    """Network options for reading one stream: stall timeout, reconnects, request headers."""
+    headers = dict(stream.headers)
+    opts = [
+        "-rw_timeout", str(NET_STALL_US),
+        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+    ]  # fmt: skip
+    if headers.get("User-Agent"):
+        opts += ["-user_agent", headers["User-Agent"]]
+    extra = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if k != "User-Agent")
+    if extra:
+        opts += ["-headers", extra]
+    return opts
+
+
 def ffmpeg_command(
     streams: list[Stream], start: float, end: float, style: str, dst: Path
 ) -> list[str]:
@@ -417,16 +433,7 @@ def ffmpeg_command(
         "-progress", "pipe:1", "-nostats",
     ]  # fmt: skip
     for stream in streams:
-        headers = dict(stream.headers)
-        cmd += [
-            "-rw_timeout", str(NET_STALL_US),
-            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-        ]  # fmt: skip
-        if headers.get("User-Agent"):
-            cmd += ["-user_agent", headers["User-Agent"]]
-        extra = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if k != "User-Agent")
-        if extra:
-            cmd += ["-headers", extra]
+        cmd += _input_options(stream)
         cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", stream.url]
     video = next(i for i, s in enumerate(streams) if s.has_video)
     audio = next((i for i, s in enumerate(streams) if s.has_audio), None)
@@ -458,6 +465,69 @@ def make_direct(
             raise
         return target
     raise ClipError("clip_download_failed")  # pragma: no cover - the loop always returns
+
+
+# --- preview frames ----------------------------------------------------------------
+FRAME_WIDTH = 384
+FRAMES_PER_SHORT = 3
+
+
+def frame_times(start: float, end: float, duration: float = 0.0) -> list[float]:
+    """Moments that show what happens in a Short: near the start, the middle, near the end."""
+    length = max(end - start, 0.0)
+    edge = min(1.5, length * 0.1)
+    times = [start + edge, start + length / 2, end - edge]
+    if duration > 0:
+        times = [min(t, max(duration - 0.5, 0.0)) for t in times]
+    return [round(max(t, 0.0), 1) for t in times]
+
+
+def frame_path(video_id: str, sec: float) -> Path:
+    """Where the preview frame for this second of this video is kept (a cache between runs)."""
+    safe = "".join(ch for ch in video_id if ch.isalnum() or ch in "-_") or "video"
+    folder = data_dir() / "frames"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{safe}_{int(round(sec * 10))}.jpg"
+
+
+def frame_command(stream: Stream, t: float, dst: Path) -> list[str]:
+    """ffmpeg arguments: seek to `t` in the video stream and write one small JPEG."""
+    return [
+        ffmpeg_path(), "-y", "-hide_banner", "-loglevel", "error",
+        *_input_options(stream),
+        "-ss", f"{t:.3f}", "-i", stream.url,
+        "-frames:v", "1", "-an", "-vf", f"scale={FRAME_WIDTH}:-2", "-q:v", "4", str(dst),
+    ]  # fmt: skip
+
+
+def make_frame(url: str, video_id: str, t: float, is_cancelled: Cancelled | None = None) -> Path:
+    """One picture from the video at second `t`, without downloading the video."""
+    target = frame_path(video_id, t)
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+    for attempt in (1, 2):
+        streams = resolve_streams(url, is_cancelled)
+        stream = next((s for s in streams if s.has_video), None)
+        if stream is None:
+            raise ClipError("clip_download_failed")
+        part = target.with_suffix(".part.jpg")
+        try:
+            _run_ffmpeg(
+                frame_command(stream, t, part), 1.0, part, None, is_cancelled, _failure_code
+            )
+        except ClipCancelled:
+            part.unlink(missing_ok=True)
+            raise
+        except ClipError as exc:
+            if exc.code == "clip_download_failed" and attempt == 1:
+                _stream_cache.pop(url, None)
+                continue
+            raise
+        if not part.is_file() or part.stat().st_size == 0:
+            raise ClipError("clip_convert_failed")
+        part.replace(target)
+        return target
+    raise ClipError("clip_download_failed")  # pragma: no cover
 
 
 # --- whole job ---------------------------------------------------------------------

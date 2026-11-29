@@ -1,6 +1,8 @@
 """Batch clip making through the controller, with a fake clip maker (no ffmpeg, no network)."""
 
 import threading
+import time
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +14,7 @@ from youtube_factory.data import db  # noqa: E402
 from youtube_factory.data.repositories import AnalysisRepository  # noqa: E402
 from youtube_factory.data.settings_store import Settings, SettingsStore  # noqa: E402
 from youtube_factory.models import Short, VideoInfo  # noqa: E402
+from youtube_factory.services import clipper  # noqa: E402
 from youtube_factory.services.clipper import ClipCancelled, ClipError  # noqa: E402
 
 VIDEO = VideoInfo("dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Тест", "К", 600)
@@ -172,3 +175,83 @@ def test_a_crash_inside_one_clip_does_not_stop_the_others(qtbot, controller, tmp
     with qtbot.waitSignal(controller.clips_finished, timeout=5000) as done:
         controller.start_clips(VIDEO, make_shorts(3))
     assert done.args[:3] == [2, 1, False]
+
+
+# --- preview frames -------------------------------------------------------------------------------
+def test_frames_arrive_one_by_one_and_the_batch_ends_with_a_summary(qtbot, controller):
+    asked = []
+
+    def fake(url, video_id, t, cancelled):
+        asked.append((url, video_id, t))
+        if t > 25 and len(asked) % 2 == 0:
+            raise ClipError("clip_download_failed")
+        return Path(f"/frames/{video_id}_{t}.jpg")
+
+    controller.frame_maker = fake
+    got = []
+    controller.frame_ready.connect(lambda s, slot, p: got.append((s.hook, slot)))
+    shorts = make_shorts(2)
+    with qtbot.waitSignal(controller.frames_finished, timeout=5000) as blocker:
+        assert controller.start_frames(VIDEO, shorts)
+    ok, failed, cancelled, reason = blocker.args
+    assert ok == len(got) and ok + failed == 6 and not cancelled
+    assert {h for h, _ in got} == {"h0", "h1"}
+    assert {a[1] for a in asked} == {VIDEO.video_id}
+    assert asked[0][2] == controller.frame_times(VIDEO, shorts[0])[0]
+
+
+def test_frames_give_up_when_every_frame_fails(qtbot, controller):
+    calls = []
+
+    def fake(url, video_id, t, cancelled):
+        calls.append(t)
+        raise ClipError("net_offline")
+
+    controller.frame_maker = fake
+    with qtbot.waitSignal(controller.frames_finished, timeout=5000) as blocker:
+        controller.start_frames(VIDEO, make_shorts(5))
+    assert len(calls) == 3  # not fifteen slow timeouts in a row
+    assert blocker.args[0] == 0 and blocker.args[1] == 3 and blocker.args[3]
+
+
+def test_frames_stop_quickly_on_cancel(qtbot, controller):
+    started = threading.Event()
+
+    def fake(url, video_id, t, cancelled):
+        started.set()
+        while not cancelled():
+            time.sleep(0.01)
+        raise ClipCancelled
+
+    controller.frame_maker = fake
+    with qtbot.waitSignal(controller.frames_finished, timeout=5000) as blocker:
+        controller.start_frames(VIDEO, make_shorts(2))
+        assert started.wait(3)
+        controller.cancel_frames()
+    assert blocker.args[2] is True
+
+
+def test_demo_video_gets_no_frames_and_clips_have_priority(qtbot, controller):
+    assert controller.start_frames(VideoInfo("", "", "Демо"), make_shorts()) is False
+    release = threading.Event()
+
+    def slow_clip(req, progress, cancelled):
+        release.wait(3)
+        return req.out_dir / "x.mp4"
+
+    controller.clip_maker = slow_clip
+    controller.frame_maker = lambda *a: Path("/x.jpg")
+    with qtbot.waitSignal(controller.clips_finished, timeout=5000):
+        assert controller.start_clips(VIDEO, make_shorts(1))
+        assert controller.start_frames(VIDEO, make_shorts(1)) is False
+        release.set()
+
+
+def test_cached_frames_are_found_without_any_work(controller, tmp_path, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_FACTORY_DATA_DIR", str(tmp_path / "d"))
+    short = make_shorts(1)[0]
+    times = controller.frame_times(VIDEO, short)
+    assert controller.cached_frames(VIDEO, short) == [None, None, None]
+    clipper.frame_path(VIDEO.video_id, times[1]).write_bytes(b"\xff\xd8 jpeg")
+    found = controller.cached_frames(VIDEO, short)
+    assert found[0] is None and found[1].endswith(".jpg") and found[2] is None

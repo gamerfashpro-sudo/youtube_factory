@@ -538,3 +538,86 @@ def test_short_text_has_no_expand_button(qtbot, window):
     card.short.excerpt = "Совсем коротко."
     card.refresh()
     assert card.excerpt_btn.isHidden()
+
+
+# --- preview frames -------------------------------------------------------------------------------
+def _fake_jpeg(path):
+    from PySide6.QtGui import QColor, QImage
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image = QImage(64, 36, QImage.Format.Format_RGB32)
+    image.fill(QColor("#7C5CFF"))
+    assert image.save(str(path), "JPG")
+    return path
+
+
+def test_demo_results_have_no_frames_button(qtbot, window):
+    run_demo(qtbot, window)
+    assert window.results.frames_btn.isHidden()
+    assert all(c.frames.isHidden() for c in window.results._cards)
+
+
+def test_frames_button_fills_cards_with_pictures(qtbot, window, tmp_path):
+    open_url_results(qtbot, window)
+    results = window.results
+    assert not results.frames_btn.isHidden() and results.frames_btn.text() == ru.BTN_SHOW_FRAMES
+
+    def fake(url, video_id, t, cancelled):
+        return _fake_jpeg(tmp_path / "pics" / f"{video_id}_{int(t * 10)}.jpg")
+
+    window.controller.frame_maker = fake
+    assert all(c.frames.isHidden() for c in results._cards)
+    with qtbot.waitSignal(window.controller.frames_finished, timeout=5000):
+        results.frames_btn.click()
+    assert all(not c.frames.isHidden() and c.frames.frames_count() == 3 for c in results._cards)
+    assert results.status_label.text() == ru.FRAMES_DONE
+    assert results.frames_btn.text() == ru.BTN_SHOW_FRAMES
+    results.grab()  # painting pictures must not raise
+
+
+def test_frames_failure_is_explained_and_empty_strips_are_hidden(qtbot, window):
+    open_url_results(qtbot, window)
+    from youtube_factory.services.clipper import ClipError
+
+    def fake(url, video_id, t, cancelled):
+        raise ClipError("net_offline")
+
+    window.controller.frame_maker = fake
+    with qtbot.waitSignal(window.controller.frames_finished, timeout=5000):
+        window.results.frames_btn.click()
+    assert all(c.frames.isHidden() for c in window.results._cards)
+    assert window.results.status_label.text().startswith("Не удалось достать кадры")
+
+
+def test_frames_can_be_stopped(qtbot, window):
+    import time
+
+    open_url_results(qtbot, window)
+    from youtube_factory.services.clipper import ClipCancelled
+
+    def fake(url, video_id, t, cancelled):
+        while not cancelled():
+            time.sleep(0.01)
+        raise ClipCancelled
+
+    window.controller.frame_maker = fake
+    window.results.frames_btn.click()
+    qtbot.waitUntil(lambda: window.results.frames_btn.text() == ru.BTN_STOP_FRAMES, timeout=3000)
+    with qtbot.waitSignal(window.controller.frames_finished, timeout=5000):
+        window.results.frames_btn.click()
+    assert window.results.status_label.text() == ru.FRAMES_STOPPED
+    assert window.results.frames_btn.text() == ru.BTN_SHOW_FRAMES
+
+
+def test_pictures_from_an_earlier_run_show_at_once(qtbot, window):
+    from youtube_factory.services import clipper
+
+    open_url_results(qtbot, window)
+    analysis = window.results._analysis
+    short = analysis.shorts[0]
+    for t in window.controller.frame_times(analysis.video, short):
+        _fake_jpeg(clipper.frame_path(analysis.video.video_id, t))
+    window.results.set_analysis(analysis)
+    first, second = window.results._cards[:2]
+    assert not first.frames.isHidden() and first.frames.frames_count() == 3
+    assert second.frames.isHidden()

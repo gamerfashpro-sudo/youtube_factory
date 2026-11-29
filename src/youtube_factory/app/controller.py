@@ -7,6 +7,7 @@ import logging
 from PySide6.QtCore import QObject, Signal
 
 from youtube_factory.app.clip_worker import ClipWorker
+from youtube_factory.app.frame_worker import FrameRequest, FrameWorker
 from youtube_factory.app.workers import (
     MANUAL_FALLBACK_CODES,
     AnalysisRequest,
@@ -41,6 +42,9 @@ class AppController(QObject):
     clip_done = Signal(object, str)  # short, file path
     clip_failed = Signal(object, str)  # short, reason in Russian
     clips_finished = Signal(int, int, bool, str)  # ok, failed, cancelled, folder
+    frames_preparing = Signal(str, float)  # tool title, 0..1
+    frame_ready = Signal(object, int, str)  # short, slot, file path
+    frames_finished = Signal(int, int, bool, str)  # ok, failed, cancelled, reason in Russian
 
     def __init__(
         self,
@@ -57,6 +61,9 @@ class AppController(QObject):
         self._worker: AnalysisWorker | None = None
         self._clip_worker: ClipWorker | None = None
         self.clip_maker = clipper.make_clip  # both replaced in tests
+        self.frame_maker = clipper.make_frame
+        self._frame_worker: FrameWorker | None = None
+        self._frame_shorts: list[Short] = []
         self.ensure_tools = tools.ensure_tools
         self._clip_shorts: list[Short] = []
         self._clip_dir = ""
@@ -116,6 +123,9 @@ class AppController(QObject):
         if self._clip_worker is not None:
             self._clip_worker.requestInterruption()
             self._clip_worker.wait(ms)
+        if self._frame_worker is not None:
+            self._frame_worker.requestInterruption()
+            self._frame_worker.wait(ms)
 
     def _on_done(self, analysis: Analysis) -> None:
         try:
@@ -152,6 +162,9 @@ class AppController(QObject):
         """Make vertical videos for the given Shorts. Returns False if nothing was started."""
         if self.clips_running or not shorts or not self.can_make_clips(video, mode):
             return False
+        if self.frames_running:  # pictures are optional; the download the person asked for is not
+            self._frame_worker.requestInterruption()
+            self._frame_worker.wait(3000)
         folder = self.clips_folder()
         from pathlib import Path
 
@@ -191,6 +204,63 @@ class AppController(QObject):
 
     def _on_clip_thread_finished(self) -> None:
         worker, self._clip_worker = self._clip_worker, None
+        if worker is not None:
+            worker.deleteLater()
+
+    # --- preview frames -----------------------------------------------------
+    @property
+    def frames_running(self) -> bool:
+        return self._frame_worker is not None and self._frame_worker.isRunning()
+
+    @staticmethod
+    def frame_times(video: VideoInfo, short: Short) -> list[float]:
+        return clipper.frame_times(short.start_sec, short.end_sec, float(video.duration_sec))
+
+    def cached_frames(self, video: VideoInfo, short: Short) -> list[str | None]:
+        """Paths of the frames already on disk for this Short (None where one is missing)."""
+        out: list[str | None] = []
+        for t in self.frame_times(video, short):
+            path = clipper.frame_path(video.video_id, t)
+            out.append(str(path) if path.is_file() and path.stat().st_size > 0 else None)
+        return out
+
+    def start_frames(
+        self, video: VideoInfo, shorts: list[Short], mode: AnalysisMode = AnalysisMode.MANUAL
+    ) -> bool:
+        """Fetch preview pictures for the Shorts. Returns False if nothing was started."""
+        if (
+            self.frames_running
+            or self.clips_running
+            or not shorts
+            or not self.can_make_clips(video, mode)
+        ):
+            return False
+        requests = [
+            FrameRequest(i, video.url, video.video_id, self.frame_times(video, s))
+            for i, s in enumerate(shorts)
+        ]
+        worker = FrameWorker(requests, self.frame_maker, self.ensure_tools, parent=self)
+        self._frame_shorts = list(shorts)
+        worker.preparing.connect(self.frames_preparing)
+        worker.frame_ready.connect(
+            lambda key, slot, path: self.frame_ready.emit(self._frame_shorts[key], slot, path)
+        )
+        worker.batch_done.connect(
+            lambda ok, failed, cancelled, code: self.frames_finished.emit(
+                ok, failed, cancelled, clip_error_reason(code) if code else ""
+            )
+        )
+        worker.finished.connect(self._on_frame_thread_finished)
+        self._frame_worker = worker
+        worker.start()
+        return True
+
+    def cancel_frames(self) -> None:
+        if self.frames_running:
+            self._frame_worker.requestInterruption()
+
+    def _on_frame_thread_finished(self) -> None:
+        worker, self._frame_worker = self._frame_worker, None
         if worker is not None:
             worker.deleteLater()
 

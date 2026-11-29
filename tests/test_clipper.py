@@ -345,3 +345,52 @@ def test_run_cancellable_gives_up_at_once_and_passes_results_and_errors():
     with pytest.raises(ClipCancelled):
         clipper.run_cancellable(lambda: time.sleep(5), lambda: True)
     assert time.monotonic() - started < 1
+
+
+# --- preview frames -------------------------------------------------------------------------------
+def test_frame_times_cover_start_middle_and_end_inside_the_video():
+    assert clipper.frame_times(100, 140) == [101.5, 120.0, 138.5]
+    assert clipper.frame_times(0, 10, duration=0) == [1.0, 5.0, 9.0]
+    late = clipper.frame_times(95, 125, duration=100)  # the video ends before the moment does
+    assert max(late) <= 99.5 and late == sorted(late)
+
+
+def test_frame_command_seeks_before_the_input_and_writes_one_small_picture(tmp_path):
+    stream = clipper.Stream("https://v/x", (("User-Agent", "UA"),), True, False)
+    cmd = clipper.frame_command(stream, 12.5, tmp_path / "f.jpg")
+    assert cmd.index("-ss") < cmd.index("-i")
+    assert cmd[cmd.index("-ss") + 1] == "12.500"
+    assert cmd[cmd.index("-frames:v") + 1] == "1" and "-an" in cmd
+    assert f"scale={clipper.FRAME_WIDTH}:-2" in cmd
+    assert "UA" in cmd and str(tmp_path / "f.jpg") == cmd[-1]
+
+
+def test_frame_path_is_safe_and_stable(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_FACTORY_DATA_DIR", str(tmp_path))
+    a = clipper.frame_path("ab/../cd", 12.5)
+    assert a == clipper.frame_path("ab/../cd", 12.5) and a.parent == tmp_path / "frames"
+    assert a.name == "abcd_125.jpg"
+
+
+@needs_ffmpeg
+def test_a_real_frame_is_taken_from_the_stream_and_cached(tmp_path, served, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_FACTORY_DATA_DIR", str(tmp_path / "data"))
+    server = served()
+    first = clipper.make_frame(server.url, "vid123", 5.0)
+    assert first.is_file() and first.stat().st_size > 500
+    assert video_size(first)[0] == clipper.FRAME_WIDTH
+    stamp = first.stat().st_mtime_ns
+    again = clipper.make_frame(server.url, "vid123", 5.0)
+    assert again == first and again.stat().st_mtime_ns == stamp  # served from the cache
+    other = clipper.make_frame(server.url, "vid123", 9.0)
+    assert other != first and other.is_file()
+    assert not list((tmp_path / "data" / "frames").glob("*.part*"))
+
+
+@needs_ffmpeg
+def test_frame_cancel_leaves_nothing_behind(tmp_path, served, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_FACTORY_DATA_DIR", str(tmp_path / "data"))
+    server = served(delay=0.2)
+    with pytest.raises(ClipCancelled):
+        clipper.make_frame(server.url, "vid", 3.0, is_cancelled=lambda: True)
+    assert not list((tmp_path / "data" / "frames").glob("*.jpg"))

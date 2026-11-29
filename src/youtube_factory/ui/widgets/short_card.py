@@ -12,6 +12,7 @@ from youtube_factory.ui.motion import motion
 from youtube_factory.ui.widgets.common import make_label, set_paragraph
 from youtube_factory.ui.widgets.controls import CheckPill, Chip, GlassButton, icon_button
 from youtube_factory.ui.widgets.fields import GlassLineEdit, GlassTextEdit
+from youtube_factory.ui.widgets.frame_strip import FrameStrip
 from youtube_factory.ui.widgets.glass import GlassPanel
 from youtube_factory.ui.widgets.viz import ProgressLine, ScoreRing, TimelineBar
 
@@ -65,6 +66,11 @@ class ShortCard(GlassPanel):
         self.timeline = TimelineBar()
         root.addWidget(self.timeline)
         root.addSpacing(2)
+
+        # Pictures from the video; hidden until the person asks for them or they are cached.
+        self.frames = FrameStrip()
+        self.frames.hide()
+        root.addWidget(self.frames)
 
         self.hook_label = make_label(wrap=True, role="h3")
         self.title_label = make_label(wrap=True, role="body")
@@ -180,6 +186,19 @@ class ShortCard(GlassPanel):
         self._show_excerpt()
         self.fav_btn.set_active(s.is_favorite, animate=animate_fav)
         self.fav_btn.setToolTip(ru.TIP_UNFAVORITE if s.is_favorite else ru.TIP_FAVORITE)
+
+    def set_frame_times(self, times: list[float]) -> None:
+        self.frames.set_times(times)
+
+    def show_frames(self, paths: list[str | None]) -> None:
+        """Put already known pictures on the card (a None leaves a placeholder)."""
+        for slot, path in enumerate(paths):
+            self.frames.set_frame(slot, path)
+        self.frames.setVisible(True)
+
+    def set_frame(self, slot: int, path: str) -> None:
+        self.frames.set_frame(slot, path)
+        self.frames.setVisible(True)
 
     def _show_excerpt(self) -> None:
         text = self.short.excerpt.strip()
