@@ -186,6 +186,7 @@ TIP_MAKE_CLIP = "Скачать этот момент вертикальным �
 BTN_MAKE_SELECTED = "Скачать выбранные"
 BTN_MAKE_ALL = "Скачать все"
 BTN_CANCEL_CLIPS = "Остановить"
+CLIPS_STOPPING = "Останавливаем…"
 BTN_OPEN_CLIPS = "Открыть папку"
 CLIP_WAITING = "В очереди"
 CLIP_WORKING = "Скачиваем и готовим видео… {percent}%"
@@ -206,12 +207,18 @@ SETTINGS_CLIP_STYLE_HINT = (
 CLIP_STYLE_BLUR = "Размытие"
 CLIP_STYLE_CROP = "Обрезка"
 CLIP_STYLE_FIT = "Поля"
-ERR_CLIP_DOWNLOAD = "не удалось скачать фрагмент (проверьте интернет и повторите)"
+ERR_CLIP_DOWNLOAD = (
+    "не удалось скачать фрагмент (проверьте интернет и повторите; подробности в журнале)"
+)
 ERR_CLIP_CONVERT = "не удалось собрать вертикальное видео"
 ERR_CLIP_FFMPEG = "не найден ffmpeg, переустановите программу"
 ERR_CLIP_FOLDER = "нельзя записать в выбранную папку"
 ERR_CLIP_NO_SOURCE = "у демо-видео нет источника"
 ERR_TOOLS_DOWNLOAD = "не удалось скачать ffmpeg и Deno (нужно один раз, проверьте интернет)"
+ERR_TOOLS_BLOCKED = (
+    "Windows или антивирус не дают запустить скачанные ffmpeg и Deno. "
+    "Добавьте папку «tools» из папки данных программы в исключения антивируса и повторите"
+)
 ERR_TOOLS_CORRUPT = "скачанный файл повреждён, попробуйте ещё раз"
 CLIP_TOOLS_PREPARING = "Первый запуск: скачиваем {tool}… {percent}%"
 CLIPS_PROGRESS = "Готовим видео {n} из {total}"

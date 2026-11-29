@@ -143,3 +143,32 @@ def test_demo_mode_never_makes_clips_even_with_a_real_video_id(controller):
     assert not controller.can_make_clips(VIDEO, AnalysisMode.DEMO)
     assert controller.start_clips(VIDEO, make_shorts(1), AnalysisMode.DEMO) is False
     assert not controller.clips_running
+
+
+def test_a_crash_in_tool_preparation_still_finishes_the_batch(qtbot, controller):
+    """A thread that dies silently used to leave the screen waiting and Stop useless."""
+    import http.client
+
+    def exploding(progress, cancelled):
+        raise http.client.IncompleteRead(b"", 5)  # not a ToolsError
+
+    controller.ensure_tools = exploding
+    failures = []
+    controller.clip_failed.connect(lambda short, reason: failures.append(reason))
+    with qtbot.waitSignal(controller.clips_finished, timeout=5000) as done:
+        assert controller.start_clips(VIDEO, make_shorts(2))
+    assert done.args[:3] == [0, 2, False]
+    assert len(failures) == 2
+    qtbot.waitUntil(lambda: not controller.clips_running, timeout=3000)
+
+
+def test_a_crash_inside_one_clip_does_not_stop_the_others(qtbot, controller, tmp_path):
+    def fake(req, progress, cancelled):
+        if req.index == 1:
+            raise RuntimeError("boom")
+        return tmp_path / "ok.mp4"
+
+    controller.clip_maker = fake
+    with qtbot.waitSignal(controller.clips_finished, timeout=5000) as done:
+        controller.start_clips(VIDEO, make_shorts(3))
+    assert done.args[:3] == [2, 1, False]

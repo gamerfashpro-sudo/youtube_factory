@@ -489,3 +489,27 @@ def test_copy_flashes_a_check_mark_then_restores_the_icon(qtbot, window):
     btn.flash_done(ms=150)  # a second click while flashing must not forget the real icon
     qtbot.waitUntil(lambda: btn._icon == "copy", timeout=2000)
     assert btn._flash_icon is None
+
+
+def test_stop_button_shows_that_it_is_stopping_and_recovers(qtbot, window):
+    import threading
+
+    open_url_results(qtbot, window)
+    gate = threading.Event()
+
+    def slow_maker(req, progress, cancelled):
+        gate.wait(5)
+        from youtube_factory.services.clipper import ClipCancelled
+
+        raise ClipCancelled
+
+    window.controller.clip_maker = slow_maker
+    window.results.clips_btn.click()
+    qtbot.waitUntil(lambda: window.controller.clips_running, timeout=2000)
+    window.results.clips_btn.click()  # Stop
+    assert window.results.clips_btn.text() == ru.CLIPS_STOPPING
+    assert not window.results.clips_btn.isEnabled()
+    with qtbot.waitSignal(window.controller.clips_finished, timeout=5000):
+        gate.set()
+    assert window.results.clips_btn.isEnabled()
+    assert window.results.clips_btn.text() == ru.BTN_MAKE_ALL

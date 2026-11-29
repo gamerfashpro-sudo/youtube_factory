@@ -9,10 +9,12 @@ rejected. On other systems the tools must already be installed.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -27,7 +29,8 @@ from youtube_factory.data.paths import data_dir
 log = logging.getLogger(__name__)
 
 CHUNK = 256 * 1024
-NET_TIMEOUT_S = 30
+NET_TIMEOUT_S = 12  # a stalled download must fail, and Stop must work, within seconds
+VERIFY_TIMEOUT_S = 30
 USER_AGENT = "YouTubeFactory tool installer"
 
 
@@ -74,6 +77,8 @@ TOOLS: dict[str, Tool] = {
         "deno.exe",
     ),
 }
+
+_verified: set[Path] = set()  # programs already started successfully in this session
 
 ToolProgress = Callable[[str, float], None]  # tool title, 0..1
 OpenUrl = Callable[[str], BinaryIO]
@@ -169,8 +174,11 @@ def install_tool(
         raise
     except ToolsCancelled:
         raise
-    except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exc:
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError, http.client.HTTPException) as exc:
         log.warning("Could not install %s: %s", tool.key, exc)
+        raise ToolsError("tools_download_failed") from exc
+    except Exception as exc:  # noqa: BLE001 - whatever else the network layer throws
+        log.exception("Unexpected error while installing %s", tool.key)
         raise ToolsError("tools_download_failed") from exc
     finally:
         for leftover in target_dir.glob("*.part"):
@@ -181,6 +189,39 @@ def install_tool(
     return final
 
 
+def verify_tool(path: Path, key: str) -> bool:
+    """Start the program once. A file that Windows or an antivirus damaged or blocked fails."""
+    if path in _verified:
+        return True
+    flag = "-version" if key == "ffmpeg" else "--version"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        result = subprocess.run(  # noqa: S603 - our own downloaded program, no shell
+            [str(path), flag],
+            capture_output=True,
+            timeout=VERIFY_TIMEOUT_S,
+            creationflags=flags,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("%s does not start: %s", path, exc)
+        return False
+    if result.returncode != 0:
+        log.warning("%s exited with %s on a version check", path, result.returncode)
+        return False
+    _verified.add(path)
+    return True
+
+
+def _drop_broken_copies() -> None:
+    """Delete our own copies that do not start, so they are downloaded again."""
+    for key, tool in TOOLS.items():
+        own = tools_dir() / tool.filename
+        if _is_file(own) and not verify_tool(own, key):
+            log.warning("Removing the broken copy of %s", key)
+            own.unlink(missing_ok=True)
+
+
 def ensure_tools(
     progress: ToolProgress | None = None,
     is_cancelled: Callable[[], bool] | None = None,
@@ -188,10 +229,15 @@ def ensure_tools(
     target_dir: Path | None = None,
 ) -> None:
     """Make sure every tool exists, downloading missing ones (Windows only)."""
+    if target_dir is None:
+        _drop_broken_copies()
     missing = missing_tools()
     if not missing:
         return
     if not can_install_here():
         raise ToolsError("tools_missing")
     for tool in missing:
-        install_tool(tool, target_dir or tools_dir(), progress, is_cancelled, open_url)
+        installed = install_tool(tool, target_dir or tools_dir(), progress, is_cancelled, open_url)
+        if target_dir is None and not verify_tool(installed, tool.key):
+            installed.unlink(missing_ok=True)
+            raise ToolsError("tools_blocked")

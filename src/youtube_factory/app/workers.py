@@ -51,6 +51,7 @@ CLIP_ERROR_REASONS = {
     "ffmpeg_missing": ru.ERR_CLIP_FFMPEG,
     "tools_download_failed": ru.ERR_TOOLS_DOWNLOAD,
     "tools_corrupt": ru.ERR_TOOLS_CORRUPT,
+    "tools_blocked": ru.ERR_TOOLS_BLOCKED,
     "tools_missing": ru.ERR_CLIP_FFMPEG,
     "clip_folder": ru.ERR_CLIP_FOLDER,
     "no_source": ru.ERR_CLIP_NO_SOURCE,

@@ -53,6 +53,7 @@ class ResultsView(QWidget):
         super().__init__(parent)
         self._controller = controller
         self._analysis: Analysis | None = None
+        self._stopping = False
         self._cards: list[ShortCard] = []
         self._columns = 0
         self._fitting = False
@@ -301,10 +302,11 @@ class ResultsView(QWidget):
         running = self._controller.clips_running
         picked = any(c.is_selected() for c in self._cards)
         if running:
-            self.clips_btn.setText(ru.BTN_CANCEL_CLIPS)
+            stopping = self._stopping
+            self.clips_btn.setText(ru.CLIPS_STOPPING if stopping else ru.BTN_CANCEL_CLIPS)
             self.clips_btn.variant = "secondary"
             self.clips_btn.set_icon_name("close")
-            self.clips_btn.setEnabled(True)
+            self.clips_btn.setEnabled(not stopping)
         else:
             self.clips_btn.setText(ru.BTN_MAKE_SELECTED if picked else ru.BTN_MAKE_ALL)
             self.clips_btn.variant = "primary"
@@ -320,7 +322,10 @@ class ResultsView(QWidget):
 
     def _clips_button_clicked(self) -> None:
         if self._controller.clips_running:
+            self._stopping = True
             self._controller.cancel_clips()
+            self._set_status(ru.CLIPS_STOPPING)
+            self._update_clips_button()
             return
         chosen = [c.short for c in self._cards if c.is_selected()]
         self._start_clips(chosen or [c.short for c in self._visible_cards()])
@@ -379,6 +384,7 @@ class ResultsView(QWidget):
             self._fit_heights()
 
     def _on_clips_finished(self, ok: int, failed: int, cancelled: bool, folder: str) -> None:
+        self._stopping = False
         total = getattr(self, "_batch_total", ok + failed)
         for card in self._cards:
             if card.clip_state in ("queued", "working"):

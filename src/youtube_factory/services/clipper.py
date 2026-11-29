@@ -8,9 +8,12 @@ Two steps, both replaceable in tests:
 from __future__ import annotations
 
 import logging
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +29,11 @@ TAIL_S = 0.6  # and end a little after the last one
 STYLES = ("blur", "crop", "fit")
 DEFAULT_STYLE = "blur"
 DOWNLOAD_SHARE = 0.7  # part of the progress bar used by the download step
+FORMAT_SELECTOR = "bv*[height<=1080]+ba/b[height<=1080]/b"
+SUPPORTED_PROTOCOLS = frozenset({"http", "https", "m3u8", "m3u8_native"})
+STREAM_CACHE_TTL_S = 20 * 60  # stream addresses stay valid for hours; this is on the safe side
+NET_STALL_US = 15_000_000  # ffmpeg gives up on a silent connection after 15 s
+POLL_S = 0.1
 
 Progress = Callable[[float], None]
 Cancelled = Callable[[], bool]
@@ -118,6 +126,105 @@ def _popen_flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
+# --- running ffmpeg -------------------------------------------------------------
+_NETWORK_WORDS = (
+    "server returned",
+    "http error",
+    "connection",
+    "timed out",
+    "timeout",
+    "failed to resolve",
+    "name or service",
+    "network is unreachable",
+    "end of file",
+    "forbidden",
+    "i/o error",
+)
+
+
+def _failure_code(stderr_tail: str) -> str:
+    """Tell a network problem from a conversion problem by what ffmpeg said."""
+    low = stderr_tail.lower()
+    return (
+        "clip_download_failed" if any(w in low for w in _NETWORK_WORDS) else "clip_convert_failed"
+    )
+
+
+def _run_ffmpeg(
+    cmd: list[str],
+    length_sec: float,
+    dst: Path,
+    progress: Progress | None,
+    is_cancelled: Cancelled | None,
+    failure_code: Callable[[str], str] = lambda _tail: "clip_convert_failed",
+) -> None:
+    """Run ffmpeg with `-progress pipe:1`; cancelling kills it within a fraction of a second."""
+    with tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.Popen(  # noqa: S603 - fixed argument list, no shell
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=err,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=_popen_flags(),
+            )
+        except OSError as exc:
+            raise ClipError("ffmpeg_missing") from exc
+        assert proc.stdout is not None
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def pump() -> None:  # a thread, so that waiting for output can never block cancelling
+            try:
+                for line in proc.stdout:  # type: ignore[union-attr]
+                    lines.put(line)
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        try:
+            finished = False
+            while not finished:
+                if is_cancelled and is_cancelled():
+                    proc.kill()
+                    raise ClipCancelled
+                try:
+                    line = lines.get(timeout=POLL_S)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    finished = True
+                    continue
+                key, _, value = line.strip().partition("=")
+                if (
+                    progress
+                    and key in {"out_time_us", "out_time_ms"}
+                    and value.lstrip("-").isdigit()
+                ):
+                    done = int(value) / 1_000_000
+                    progress(min(1.0, max(0.0, done / max(length_sec, 0.1))))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+        if proc.returncode != 0:
+            err.seek(0)
+            tail = err.read().decode("utf-8", "replace")[-800:]
+            log.error("ffmpeg failed (%s): %s", proc.returncode, tail)
+            dst.unlink(missing_ok=True)
+            raise ClipError(failure_code(tail))
+    if progress:
+        progress(1.0)
+
+
+_ENCODE_ARGS = [
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "160k", "-ar", "44100",
+    "-movflags", "+faststart",
+]  # fmt: skip
+
+
 # --- step 2: vertical conversion --------------------------------------------
 def make_vertical(
     src: Path,
@@ -135,47 +242,10 @@ def make_vertical(
         "-progress", "pipe:1", "-nostats",
         "-i", str(src),
         "-vf", vertical_filter(style),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k", "-ar", "44100",
-        "-movflags", "+faststart",
+        *_ENCODE_ARGS,
         str(dst),
     ]  # fmt: skip
-    with tempfile.TemporaryFile() as err:
-        try:
-            proc = subprocess.Popen(  # noqa: S603 - fixed argument list, no shell
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=_popen_flags(),
-            )
-        except OSError as exc:
-            raise ClipError("ffmpeg_missing") from exc
-        assert proc.stdout is not None
-        try:
-            for line in proc.stdout:
-                if is_cancelled and is_cancelled():
-                    proc.kill()
-                    raise ClipCancelled
-                key, _, value = line.strip().partition("=")
-                if (
-                    progress
-                    and key in {"out_time_us", "out_time_ms"}
-                    and value.lstrip("-").isdigit()
-                ):
-                    done = int(value) / 1_000_000
-                    progress(min(1.0, max(0.0, done / max(length_sec, 0.1))))
-        finally:
-            proc.stdout.close()
-            code = proc.wait()
-        if code != 0:
-            err.seek(0)
-            log.error("ffmpeg failed (%s): %s", code, err.read().decode("utf-8", "replace")[-800:])
-            dst.unlink(missing_ok=True)
-            raise ClipError("clip_convert_failed")
-    if progress:
-        progress(1.0)
+    _run_ffmpeg(cmd, length_sec, dst, progress, is_cancelled)
 
 
 # --- step 1: download a section ------------------------------------------------
@@ -203,7 +273,7 @@ def download_section(
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "format": "bv*[height<=1080]+ba/b[height<=1080]/b",
+        "format": FORMAT_SELECTOR,
         "merge_output_format": "mp4",
         "outtmpl": str(dest_dir / "section.%(ext)s"),
         "download_ranges": download_range_func(None, [(start, end)]),
@@ -238,6 +308,158 @@ def download_section(
     return max(files, key=lambda f: f.stat().st_size)
 
 
+# --- direct path: one ffmpeg reads the streams and writes the vertical file ------------
+class Unsupported(Exception):  # noqa: N818 - control flow, not an error
+    """The video cannot be read by ffmpeg directly; use the slower yt-dlp download."""
+
+
+@dataclass(frozen=True, slots=True)
+class Stream:
+    url: str
+    headers: tuple[tuple[str, str], ...]
+    has_video: bool
+    has_audio: bool
+
+
+_stream_cache: dict[str, tuple[float, list[Stream]]] = {}
+
+
+def run_cancellable(func: Callable[[], object], is_cancelled: Cancelled | None) -> object:
+    """Run a blocking call in a thread and give up on it at once when cancelled.
+
+    The abandoned thread ends by itself; it only holds a network request.
+    """
+    box: dict[str, object] = {}
+
+    def target() -> None:
+        try:
+            box["value"] = func()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        thread.join(POLL_S)
+        if is_cancelled and is_cancelled():
+            raise ClipCancelled
+    if "error" in box:
+        raise box["error"]  # type: ignore[misc]
+    return box.get("value")
+
+
+def streams_from_info(info: dict) -> list[Stream]:
+    """Pick the addresses and headers ffmpeg needs out of a yt-dlp info dict."""
+    items = info.get("requested_formats") or [info]
+    streams: list[Stream] = []
+    for item in items:
+        url = item.get("url")
+        if not url or str(item.get("protocol") or "https") not in SUPPORTED_PROTOCOLS:
+            raise Unsupported
+        headers = {**(info.get("http_headers") or {}), **(item.get("http_headers") or {})}
+        vcodec, acodec = item.get("vcodec"), item.get("acodec")
+        if len(items) == 1 and vcodec is None and acodec is None:
+            has_video = has_audio = True  # a plain file: yt-dlp does not say what is inside
+        else:
+            has_video = vcodec not in (None, "none")
+            has_audio = acodec not in (None, "none")
+        streams.append(Stream(str(url), tuple(headers.items()), has_video, has_audio))
+    if not any(s.has_video for s in streams):
+        raise Unsupported
+    return streams
+
+
+def resolve_streams(url: str, is_cancelled: Cancelled | None = None) -> list[Stream]:
+    """Ask yt-dlp where the video and audio live. Cached for a while: a batch asks once."""
+    cached = _stream_cache.get(url)
+    if cached and time.monotonic() - cached[0] < STREAM_CACHE_TTL_S:
+        return cached[1]
+
+    def work() -> dict:
+        import yt_dlp
+
+        options = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "format": FORMAT_SELECTOR,
+            "socket_timeout": 15,
+            "retries": 3,
+            **ytdlp_tool_options(),
+        }
+        with yt_dlp.YoutubeDL(options) as ydl:
+            return ydl.extract_info(url, download=False)
+
+    try:
+        info = run_cancellable(work, is_cancelled)
+    except ClipCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - yt-dlp raises several unrelated types
+        from youtube_factory.integrations.youtube import classify_error
+
+        log.warning("Could not resolve streams: %s", exc)
+        code = classify_error(str(exc))
+        raise ClipError(code if code != "net_error" else "clip_download_failed") from exc
+    streams = streams_from_info(info)  # type: ignore[arg-type]
+    _stream_cache[url] = (time.monotonic(), streams)
+    return streams
+
+
+def ffmpeg_command(
+    streams: list[Stream], start: float, end: float, style: str, dst: Path
+) -> list[str]:
+    """ffmpeg arguments: read just [start, end] from every stream, write the vertical file."""
+    if style not in STYLES:
+        style = DEFAULT_STYLE
+    length = end - start
+    cmd = [
+        ffmpeg_path(), "-y", "-hide_banner", "-loglevel", "error",
+        "-progress", "pipe:1", "-nostats",
+    ]  # fmt: skip
+    for stream in streams:
+        headers = dict(stream.headers)
+        cmd += [
+            "-rw_timeout", str(NET_STALL_US),
+            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+        ]  # fmt: skip
+        if headers.get("User-Agent"):
+            cmd += ["-user_agent", headers["User-Agent"]]
+        extra = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if k != "User-Agent")
+        if extra:
+            cmd += ["-headers", extra]
+        cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", stream.url]
+    video = next(i for i, s in enumerate(streams) if s.has_video)
+    audio = next((i for i, s in enumerate(streams) if s.has_audio), None)
+    cmd += ["-map", f"{video}:v:0"]
+    if audio is not None:
+        cmd += ["-map", f"{audio}:a:0?"]
+    cmd += ["-vf", vertical_filter(style), *_ENCODE_ARGS, str(dst)]
+    return cmd
+
+
+def make_direct(
+    req: ClipRequest, progress: Progress | None, is_cancelled: Cancelled | None
+) -> Path:
+    """Download and convert in one ffmpeg pass: real progress, instant cancel, one encode."""
+    start, end = padded_range(req.start_sec, req.end_sec, req.video_duration)
+    for attempt in (1, 2):
+        streams = resolve_streams(req.url, is_cancelled)
+        target = clip_path(req)
+        cmd = ffmpeg_command(streams, start, end, req.style, target)
+        try:
+            _run_ffmpeg(cmd, end - start, target, progress, is_cancelled, _failure_code)
+        except ClipCancelled:
+            target.unlink(missing_ok=True)
+            raise
+        except ClipError as exc:
+            if exc.code == "clip_download_failed" and attempt == 1:
+                _stream_cache.pop(req.url, None)  # the cached address may have expired
+                continue
+            raise
+        return target
+    raise ClipError("clip_download_failed")  # pragma: no cover - the loop always returns
+
+
 # --- whole job ---------------------------------------------------------------------
 Downloader = Callable[[str, float, float, Path, Progress | None, Cancelled | None], Path]
 Converter = Callable[[Path, Path, str, float, Progress | None, Cancelled | None], None]
@@ -255,6 +477,13 @@ def make_clip(
         req.out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ClipError("clip_folder") from exc
+    if downloader is download_section and converter is make_vertical:
+        try:
+            return make_direct(req, progress, is_cancelled)
+        except Unsupported:
+            log.info("Using the yt-dlp download for %s", req.url)
+        except OSError as exc:
+            raise ClipError("clip_folder") from exc
     start, end = padded_range(req.start_sec, req.end_sec, req.video_duration)
     target = clip_path(req)
 

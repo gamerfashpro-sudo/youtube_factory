@@ -117,6 +117,7 @@ def test_find_tool_prefers_our_copy_and_ensure_skips_when_present(tmp_path, monk
         (folder / tool.filename).write_bytes(b"x")
     assert tools.find_tool("ffmpeg") == folder / "ffmpeg.exe"
     assert tools.missing_tools() == []
+    monkeypatch.setattr(tools, "verify_tool", lambda path, key: True)  # the files are fakes
 
     def forbidden(_url):
         raise AssertionError("must not download when everything is present")
@@ -132,3 +133,54 @@ def test_missing_tools_off_windows_is_reported_not_downloaded(tmp_path, monkeypa
         tools.ensure_tools()
     assert err.value.code == "tools_missing"
     assert isinstance(tools.tools_dir(), Path)
+
+
+# --- robustness: what really went wrong for a person on their own PC ---------------------------
+import http.client  # noqa: E402
+import sys  # noqa: E402
+
+
+def test_a_connection_that_breaks_mid_download_is_a_normal_tool_error(tmp_path):
+    wheel = make_wheel("pkg/tool.exe")
+    tool = Tool(
+        "t", "Tool", "pkg", "1.0", hashlib.sha256(wheel).hexdigest(), "pkg/tool.exe", "tool.exe"
+    )
+
+    class Broken(FakeResponse):
+        def read(self, n=-1):
+            raise http.client.IncompleteRead(b"abc", 100)
+
+    def opener(url):
+        if url.endswith("/json"):
+            return FakeResponse(
+                json.dumps(
+                    {"urls": [{"filename": "p-win_amd64.whl", "url": "https://x/w"}]}
+                ).encode()
+            )
+        return Broken(wheel)
+
+    with pytest.raises(ToolsError) as err:
+        install_tool(tool, tmp_path, open_url=opener)
+    assert err.value.code == "tools_download_failed"
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_verify_tool_accepts_a_program_that_starts_and_rejects_a_broken_file(tmp_path):
+    tools._verified.clear()
+    assert tools.verify_tool(Path(sys.executable), "deno")  # python --version works
+    broken = tmp_path / "ffmpeg.exe"
+    broken.write_bytes(b"MZ not really a program")
+    assert not tools.verify_tool(broken, "ffmpeg")
+
+
+def test_broken_own_copies_are_removed_so_they_download_again(tmp_path, monkeypatch):
+    tools._verified.clear()
+    monkeypatch.setattr(tools, "tools_dir", lambda: tmp_path)
+    broken = tmp_path / "deno.exe"
+    broken.write_bytes(b"MZ truncated by an antivirus")
+    tools._drop_broken_copies()
+    assert not broken.exists()
+
+
+def test_timeouts_are_short_enough_for_stop_to_feel_instant():
+    assert tools.NET_TIMEOUT_S <= 15

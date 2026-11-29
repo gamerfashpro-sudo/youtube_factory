@@ -1,7 +1,10 @@
 """Clip cutting and vertical conversion. Uses a generated video; no network."""
 
+import http.server
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -175,3 +178,169 @@ def test_unwritable_folder_is_reported(tmp_path):
     with pytest.raises(ClipError) as err:
         make_clip(ClipRequest("u", "t", 1, 1, 5, blocker / "sub"))
     assert err.value.code == "clip_folder"
+
+
+# --- the direct path: yt-dlp finds the streams, one ffmpeg reads and converts ------------------
+def duration_of(path: Path) -> float:
+    out = subprocess.run(
+        [FFMPEG, "-i", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stderr
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", out).groups()
+    return int(h) * 3600 + int(m) * 60 + float(sec)
+
+
+class RangeServer:
+    """A tiny HTTP server with Range support (what real video hosts have), optionally slow."""
+
+    def __init__(self, payload: Path, delay: float = 0.0) -> None:
+        data = payload.read_bytes()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                outer.requests += 1
+                rng = self.headers.get("Range", "")
+                if rng.startswith("bytes="):
+                    first, _, last = rng[6:].partition("-")
+                    a, b = int(first), int(last) if last else len(data) - 1
+                    body = data[a : b + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {a}-{a + len(body) - 1}/{len(data)}")
+                else:
+                    body = data
+                    self.send_response(200)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    for i in range(0, len(body), 16384):
+                        self.wfile.write(body[i : i + 16384])
+                        if delay:
+                            time.sleep(delay)
+                except OSError:
+                    pass
+
+        self.requests = 0
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/video.mp4"
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    pytest.importorskip("yt_dlp")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    clipper._stream_cache.clear()
+    source = make_source(tmp_path / "src.mp4", seconds=12, size="640x360")
+    servers = []
+
+    def start(delay: float = 0.0) -> RangeServer:
+        server = RangeServer(source, delay)
+        servers.append(server)
+        return server
+
+    yield start
+    for server in servers:
+        server.close()
+    clipper._stream_cache.clear()
+
+
+@needs_ffmpeg
+def test_real_ytdlp_and_ffmpeg_make_a_vertical_clip_with_real_progress(tmp_path, served):
+    server = served()
+    seen: list[float] = []
+    req = ClipRequest(server.url, "Прямой тест", 1, 3, 8, tmp_path / "out", "blur", 12)
+    result = make_clip(req, seen.append)
+    assert video_size(result) == (1080, 1920)
+    assert has_audio(result)
+    assert seen[0] < 0.5 and seen[-1] == 1.0  # it grows from the start, not a jump at the end
+    assert seen == sorted(seen)
+    assert 5.5 < duration_of(result) < 7.5  # 5 s plus the lead-in and tail
+
+
+@needs_ffmpeg
+def test_a_second_clip_of_the_same_video_reuses_the_found_streams(tmp_path, served):
+    server = served()
+    for i in (1, 2):
+        make_clip(ClipRequest(server.url, "Тест", i, 1, 4, tmp_path / "out", "fit", 12))
+    assert len(clipper._stream_cache) == 1
+
+
+@needs_ffmpeg
+def test_cancel_is_quick_even_when_the_server_is_slow(tmp_path, served):
+    server = served(delay=0.2)  # a few seconds for the whole file
+    started = time.monotonic()
+    req = ClipRequest(server.url, "Медленно", 1, 0, 10, tmp_path / "out", "blur", 12)
+    with pytest.raises(ClipCancelled):
+        make_clip(req, is_cancelled=lambda: time.monotonic() - started > 1.0)
+    assert time.monotonic() - started < 6  # it used to wait for the whole download
+    assert not list((tmp_path / "out").glob("*.mp4"))  # no half-written file
+
+
+@needs_ffmpeg
+def test_a_dead_server_is_reported_as_no_connection(tmp_path, served):
+    server = served()
+    url = server.url
+    server.close()
+    req = ClipRequest(url, "Нет сервера", 1, 0, 5, tmp_path / "out", "blur", 12)
+    with pytest.raises(ClipError) as err:
+        make_clip(req)
+    assert err.value.code == "net_offline"
+
+
+def test_ffmpeg_command_reads_only_the_range_with_headers_and_timeouts():
+    video = clipper.Stream("https://v/x", (("User-Agent", "UA"), ("Accept", "*/*")), True, False)
+    audio = clipper.Stream("https://a/x", (), False, True)
+    cmd = clipper.ffmpeg_command([video, audio], 10.0, 25.0, "crop", Path("out.mp4"))
+    assert cmd.count("-ss") == 2 and cmd.count("-i") == 2
+    assert cmd[cmd.index("-t") + 1] == "15.000"
+    assert "-rw_timeout" in cmd and "-reconnect" in cmd
+    assert cmd[cmd.index("-user_agent") + 1] == "UA"
+    assert "Accept: */*\r\n" in cmd[cmd.index("-headers") + 1]
+    assert cmd[cmd.index("-map") + 1] == "0:v:0"
+    assert "1:a:0?" in cmd  # audio comes from the second input
+    assert cmd[-1] == "out.mp4"
+
+
+def test_streams_from_info_handles_split_single_and_unsupported_formats():
+    split = {
+        "http_headers": {"User-Agent": "UA"},
+        "requested_formats": [
+            {"url": "https://v", "protocol": "https", "vcodec": "avc1", "acodec": "none"},
+            {"url": "https://a", "protocol": "https", "vcodec": "none", "acodec": "mp4a"},
+        ],
+    }
+    streams = clipper.streams_from_info(split)
+    assert [(s.has_video, s.has_audio) for s in streams] == [(True, False), (False, True)]
+    assert dict(streams[0].headers)["User-Agent"] == "UA"
+
+    single = clipper.streams_from_info({"url": "https://x/f.mp4", "protocol": "https"})
+    assert single[0].has_video and single[0].has_audio
+
+    with pytest.raises(clipper.Unsupported):
+        clipper.streams_from_info({"url": "https://x", "protocol": "http_dash_segments"})
+    with pytest.raises(clipper.Unsupported):
+        clipper.streams_from_info({"requested_formats": [{"url": "https://a", "acodec": "mp4a"}]})
+
+
+def test_run_cancellable_gives_up_at_once_and_passes_results_and_errors():
+    assert clipper.run_cancellable(lambda: 42, None) == 42
+    with pytest.raises(ValueError):
+        clipper.run_cancellable(lambda: (_ for _ in ()).throw(ValueError("x")), None)
+    started = time.monotonic()
+    with pytest.raises(ClipCancelled):
+        clipper.run_cancellable(lambda: time.sleep(5), lambda: True)
+    assert time.monotonic() - started < 1
