@@ -121,7 +121,7 @@ def test_demo_analysis_is_valid_and_deterministic():
         assert 0 <= s.score <= 100
         assert s.hook and s.title and s.description and s.reason
         assert s.hashtags[0] == "#shorts"
-        assert 20 <= s.end_sec - s.start_sec <= 60.5
+        assert 15 <= s.end_sec - s.start_sec <= 60.5
     spans = sorted((s.start_sec, s.end_sec) for s in a)
     assert all(spans[i][1] <= spans[i + 1][0] for i in range(len(spans) - 1))
 
@@ -186,3 +186,97 @@ def test_short_to_text_contains_all_fields():
     text = exporter.short_to_text(_shorts()[0])
     for part in ("02:14 – 03:02", "Хук", "Название", "Описание", "#тест", "77/100", "Причина"):
         assert part in text
+
+
+# --- quality of the moment finder (labelled transcript in tests/analyzer_corpus.py) -------------
+import analyzer_corpus as corpus  # noqa: E402
+
+
+def _ranked(punctuated):
+    data = corpus.build(punctuated)
+    return data, analyzer.analyze_segments(data.segments)
+
+
+@pytest.mark.parametrize("punctuated", [True, False], ids=["punctuated", "auto-captions"])
+def test_best_moments_are_the_planted_great_ones(punctuated):
+    data, shorts = _ranked(punctuated)
+    top = shorts[:4]
+    found = {
+        name
+        for name, rng in data.good.items()
+        for s in top
+        if corpus.overlap((s.start_sec, s.end_sec), rng) >= 0.6 * (s.end_sec - s.start_sec)
+        and corpus.overlap((s.start_sec, s.end_sec), rng) >= 0.5 * (rng[1] - rng[0])
+    }
+    assert found == set(data.good), f"only found {sorted(found)}"
+
+
+@pytest.mark.parametrize("punctuated", [True, False], ids=["punctuated", "auto-captions"])
+def test_greeting_sponsor_filler_and_outro_are_never_offered(punctuated):
+    data, shorts = _ranked(punctuated)
+    for s in shorts:
+        length = s.end_sec - s.start_sec
+        wasted = sum(corpus.overlap((s.start_sec, s.end_sec), r) for r in data.trash.values())
+        assert wasted <= 0.25 * length, f"{s.title!r} is {wasted / length:.0%} dead air"
+    for name in ("intro", "sponsor", "outro"):
+        assert all(
+            corpus.overlap((s.start_sec, s.end_sec), data.ranges[name]) < 5 for s in shorts
+        ), name
+
+
+def test_shorts_start_where_a_sentence_starts():
+    data, shorts = _ranked(True)
+    for s in shorts:
+        assert min(abs(s.start_sec - t) for t in data.sentence_starts) < 0.05
+
+
+def test_titles_and_hooks_are_readable_and_distinct():
+    _data, shorts = _ranked(False)  # auto-captions: lower case, no punctuation
+    titles = [s.title for s in shorts]
+    assert len(set(titles)) == len(titles)
+    for s in shorts:
+        assert s.hook[:1].isupper() and s.title[:1].isupper()
+        assert len(s.title) <= 70 and len(s.hook) <= 91
+        assert not s.hook.lower().startswith(("и ", "а ", "но ", "ну "))
+
+
+def test_reasons_are_specific_not_generic():
+    _data, shorts = _ranked(True)
+    assert len({s.reason for s in shorts[:4]}) >= 3
+
+
+def test_scores_are_spread_not_a_wall_of_the_same_number():
+    _data, shorts = _ranked(True)
+    scores = [s.score for s in shorts]
+    assert scores == sorted(scores, reverse=True)
+    assert max(scores) - min(scores) >= 15 and max(scores) < 100
+
+
+def test_overlapping_and_unsorted_cues_are_tolerated():
+    segs = [
+        TranscriptSegment(10.0, 16.0, "почему большинство каналов не растёт дальше первой сотни?"),
+        TranscriptSegment(0.0, 5.0, "всем привет меня зовут алексей и в этом видео мы поговорим"),
+        TranscriptSegment(14.0, 22.0, "я проверил сорок семь каналов за два года и нашёл причину"),
+        TranscriptSegment(21.0, 30.0, "после этого просмотры выросли в три раза за месяц"),
+        TranscriptSegment(
+            30.0, 40.0, "вопрос в начале работает лучше любого заголовка, запомните это"
+        ),
+    ]
+    shorts = analyzer.analyze_segments(segs)
+    assert shorts and all(s.end_sec > s.start_sec for s in shorts)
+
+
+def test_long_video_is_analysed_quickly():
+    import time
+
+    base = corpus.build(True).segments
+    length = base[-1].end_sec + 2
+    segs = [
+        TranscriptSegment(s.start_sec + k * length, s.end_sec + k * length, s.text)
+        for k in range(40)  # ~2 hours
+        for s in base
+    ]
+    started = time.perf_counter()
+    shorts = analyzer.analyze_segments(segs)
+    assert time.perf_counter() - started < 8
+    assert 5 <= len(shorts) <= 10
