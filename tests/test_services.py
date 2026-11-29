@@ -192,14 +192,23 @@ def test_short_to_text_contains_all_fields():
 import analyzer_corpus as corpus  # noqa: E402
 
 
-def _ranked(punctuated):
-    data = corpus.build(punctuated)
+def _ranked(punctuated, lang="ru"):
+    data = corpus.build(punctuated, lang)
     return data, analyzer.analyze_segments(data.segments)
 
 
-@pytest.mark.parametrize("punctuated", [True, False], ids=["punctuated", "auto-captions"])
-def test_best_moments_are_the_planted_great_ones(punctuated):
-    data, shorts = _ranked(punctuated)
+CASES = [
+    (True, "ru"),
+    (False, "ru"),
+    (True, "en"),
+    (False, "en"),
+]
+CASE_IDS = ["ru", "ru-auto-captions", "en", "en-auto-captions"]
+
+
+@pytest.mark.parametrize(("punctuated", "lang"), CASES, ids=CASE_IDS)
+def test_best_moments_are_the_planted_great_ones(punctuated, lang):
+    data, shorts = _ranked(punctuated, lang)
     top = shorts[:4]
     found = {
         name
@@ -211,9 +220,9 @@ def test_best_moments_are_the_planted_great_ones(punctuated):
     assert found == set(data.good), f"only found {sorted(found)}"
 
 
-@pytest.mark.parametrize("punctuated", [True, False], ids=["punctuated", "auto-captions"])
-def test_greeting_sponsor_filler_and_outro_are_never_offered(punctuated):
-    data, shorts = _ranked(punctuated)
+@pytest.mark.parametrize(("punctuated", "lang"), CASES, ids=CASE_IDS)
+def test_greeting_sponsor_filler_and_outro_are_never_offered(punctuated, lang):
+    data, shorts = _ranked(punctuated, lang)
     for s in shorts:
         length = s.end_sec - s.start_sec
         wasted = sum(corpus.overlap((s.start_sec, s.end_sec), r) for r in data.trash.values())
@@ -301,3 +310,44 @@ def test_a_moment_never_ends_by_announcing_the_next_topic():
     for s in analyzer.analyze_segments(demo.demo_segments()):
         last_line = s.excerpt.rstrip(".!? ").split(". ")[-1].lower()
         assert not last_line.startswith(("теперь", "дальше", "далее", "итак")), s.excerpt
+
+
+def test_sound_tags_are_not_words_and_a_laugh_points_at_the_line_before_it():
+    def cue(t, text):
+        return TranscriptSegment(t, t + 4.0, text)
+
+    plain = [
+        cue(0, "we tested the new editor on a normal tuesday afternoon with the whole team"),
+        cue(5, "the first export took about eleven minutes which was perfectly fine for us"),
+        cue(10, "then we moved the project to another folder and opened it again later"),
+        cue(15, "the colour settings stayed exactly as they were before the move happened"),
+        cue(20, "after that the support team answered our question within a couple of hours"),
+        cue(25, "so the whole week was calm and the schedule was kept without any trouble"),
+        cue(30, "on friday we simply wrote down what went well and what could be better"),
+        cue(35, "and honestly nobody had any complaints about the tools we were using then"),
+        cue(40, "at the end of the month we planned the next round of small experiments"),
+        cue(45, "that plan was shared with everybody before the weekend started for real"),
+    ]
+    funny = list(plain)
+    funny[6] = cue(
+        30, "on friday the intern deleted the entire project and blamed the cat [Laughter]"
+    )
+    funny.insert(7, cue(34.5, "[Laughter] [Music]"))
+    base = analyzer.analyze_segments(plain)
+    shorts = analyzer.analyze_segments(funny)
+    assert all("[" not in s.excerpt and "music" not in s.excerpt.lower() for s in shorts)
+    assert any("reaction" in s.reason or "зал" in s.reason for s in shorts)
+    assert shorts[0].score >= base[0].score
+    assert shorts[0].start_sec <= 30 <= shorts[0].end_sec
+
+
+def test_a_question_word_alone_is_not_a_hook_without_punctuation():
+    # "what else can I say" and "when I started" begin statements, not questions
+    segs = [
+        TranscriptSegment(0, 4, "what else can i say about the weather in the north"),
+        TranscriptSegment(5, 9, "when i started i had no idea where the road would lead"),
+    ] + corpus.build(False, "en").segments[:0]
+    units = analyzer._build_units(segs)
+    for u in units:
+        analyzer._score_unit(u, punctuated=False)
+    assert not any(u.question for u in units)

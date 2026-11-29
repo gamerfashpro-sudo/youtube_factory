@@ -38,6 +38,8 @@ IDEAL_MAX_SEC = 45.0
 MIN_WORDS_TOTAL = 30
 MIN_SHORTS = 5
 MAX_SHORTS = 10
+MIN_GUARANTEED = 3  # even a dull video gets this many, the best it has
+ACCEPT_FLOOR = 30.0  # after that, nothing below this is offered
 EXTRA_SHORT_FLOOR = 45.0  # beyond MIN_SHORTS only moments at least this good are added
 EXTRA_SHORT_RELATIVE = 0.6  # ...and at least this share of the best moment's score
 
@@ -45,6 +47,9 @@ _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+(?:-[A-Za-zА-Яа-яЁё0-9]+
 _SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
 _TERMINAL = (".", "!", "?", "…")
 
+_LENGTH_CLASSES = (25.0, 35.0, 45.0)  # seconds; candidates are kept per class
+STRONG_INTEREST = 3.5  # a unit this interesting carries a moment
+_BODY_SIGNALS = frozenset({"numbers", "result", "surprise", "story", "advice", "reaction"})
 PAUSE_SEC = 0.4  # a silence at least this long is treated as a sentence border
 SOFT_UNIT_WORDS = 18  # a unit this long ends at the next cue border
 HARD_UNIT_WORDS = 40
@@ -68,9 +73,11 @@ def _rx(*patterns: str) -> re.Pattern[str]:
 
 
 # Text is lower-cased and "ё" → "е" before matching, so patterns are written with "е".
+# Captions without punctuation never show a "?", so a question is guessed from its first words.
+# Only openers that are almost always real questions: "what/when/как/что" start statements too.
 _QUESTION_WORDS = _rx(
-    r"^(почему|зачем|как|что|кто|где|когда|сколько|какой|какая|какие|какое|можно ли|правда ли|"
-    r"а что если|что если|why|how|what|who|when|where|is it|can you|did you)\b"
+    r"^(почему|зачем|сколько|можно ли|правда ли|а что если|что если|как вы думаете|"
+    r"why|what if|is it true|can you|did you|do you|have you|would you|how come)\b"
 )
 _MYTH = _rx(
     r"\bмиф",
@@ -82,6 +89,8 @@ _MYTH = _rx(
     r"\bправда в том",
     r"\bвсе ошибаются",
     r"\bworst\b|\bmyth\b|\bactually\b|\bnobody\b",
+    r"\bthe truth is\b|\bhere.s the thing\b|\bwhat nobody tells you\b|\bmost people (think|believe)\b",
+    r"\bcontrary to\b|\bthat.s (not|a lie)\b|\bwrong\b",
 )
 _MISTAKE = _rx(r"\bошибк", r"\bне делайте\b", r"\bникогда не\b", r"\bхудш", r"\bmistake")
 _SURPRISE = _rx(
@@ -97,6 +106,8 @@ _SURPRISE = _rx(
     r"\bслучилось\b",
     r"\bсамое (неожиданное|странное|важное|главное|страшное)",
     r"\bunexpected|\bsuddenly|\bshocking|\bincredible|\bcouldn.t believe",
+    r"\byou won.t believe\b|\bturns out\b|\bout of nowhere\b|\bi was (shocked|stunned)\b",
+    r"\bwhat happened next\b|\bI never expected\b",
 )
 _ADVICE = _rx(
     r"\bзапомните\b",
@@ -110,6 +121,8 @@ _ADVICE = _rx(
     r"\bсекрет",
     r"\bрешают все\b",
     r"\bremember\b|\btip\b|\bsecret\b|\brule\b",
+    r"\bthe (key|trick) is\b|\bstop doing\b|\bdon.t (ever )?(do|start)\b|\bhere.s how\b",
+    r"\bnumber one\b|\bthe most important\b|\bhere.s what (to do|works)\b",
 )
 _RESULT = _rx(
     r"\bв итоге\b",
@@ -162,6 +175,8 @@ _GREETING = _rx(
     r"\bустраивайтесь\b",
     r"\bпоехали\b",
     r"\bwelcome (back )?to\b|\bin this video\b|\bhey guys\b|\bhello everyone\b",
+    r"^(hi|hey|hello)\b|\bwhat.s up\b|\bbefore we (start|begin|get started)\b|\blet.s get (into|started)\b",
+    r"\bmy name is\b|\btoday (we|i).(re|m|ll)? ?(going to|gonna)?\b.*\b(talk|show|look)",
 )
 _OUTRO = _rx(
     r"\bспасибо за просмотр",
@@ -174,6 +189,8 @@ _OUTRO = _rx(
     r"\bна этом (все|всё)\b",
     r"\bв комментариях\b",
     r"\bthanks for watching\b|\bsubscribe\b|\bsee you (in the )?next\b|\bsmash\b",
+    r"\bhit the (like|bell)\b|\bleave a comment\b|\bdon.t forget to\b|\bcheck out my\b",
+    r"\bsee you (later|soon|next time)\b|\bbye\b",
 )
 _SPONSOR = _rx(
     r"\bспонсор",
@@ -186,6 +203,7 @@ _SPONSOR = _rx(
     r"\bв описании\b",
     r"\bsponsor",
     r"\bpromo code\b|\bdiscount\b|\bsponsored\b|\blink in the description\b",
+    r"\bbrought to you by\b|\buse (the )?code\b|\bthis video is\b.*\bsponsor|\bpercent off\b",
 )
 _META = _rx(
     r"\bчто еще сказать\b",
@@ -198,6 +216,9 @@ _META = _rx(
     r"\bне так важно\b",
     r"\bобычн(ый|ая|ое|ые|ую)\b.*\bобычн",
     r"\blet.s move on\b|\bnext topic\b",
+    r"\bwhat else (can i|to) say\b|\bnext,? (we|i) (will|ll)\b|\bit does not matter\b",
+    r"\b(a|the) (regular|normal|usual) (microphone|camera|lamp|light)\b|\bthere were (a lot|many)\b",
+    r"\bnow,? (about|let.s talk about)\b|\beverything was (fine|good)\b|\bi think\.?$",
 )
 _FILLER_WORDS = frozenset(
     "ну короче вот значит типа собственно типо блин эээ ээ эм мм um uh basically literally".split()
@@ -224,6 +245,15 @@ _DANGLING_END = frozenset(
     """.split()
 )
 
+
+# Sound descriptions that captions put in brackets: [Music], [Laughter], ♪, (аплодисменты)
+_SOUND_TAG = re.compile(
+    r"\[[^\]]{1,40}\]|♪+|♫+|\((?:music|applause|laughter|музыка|аплодисменты|смех)\)", re.I
+)
+_REACTION = re.compile(
+    r"laugh|applause|cheer|gasp|смех|смеются|аплодисмент|овации|хохот|\bаха\b", re.I
+)
+REACTION_WINDOW_SEC = 3.0  # a laugh this soon after a line is the audience reacting to it
 
 # --- data ----------------------------------------------------------------------------------------
 
@@ -252,6 +282,7 @@ class _Unit:
     dead: float = 0.0  # 0..1, share of this unit that is greeting/outro/sponsor/filler
     signals: frozenset[str] = frozenset()
     question: bool = False
+    reaction: bool = False  # the audience laughed or applauded right after this line
 
     @property
     def duration(self) -> float:
@@ -307,9 +338,14 @@ class _Piece:
 def _clean_segments(segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
     """Drop empty cues, sort, and make sure cues never overlap in time."""
     cues = sorted(
-        (s for s in segments if s.text.strip() and s.end_sec > s.start_sec),
+        (
+            TranscriptSegment(s.start_sec, s.end_sec, _SOUND_TAG.sub(" ", s.text))
+            for s in segments
+            if s.end_sec > s.start_sec
+        ),
         key=lambda s: (s.start_sec, s.end_sec),
     )
+    cues = [c for c in cues if c.text.strip()]
     out: list[TranscriptSegment] = []
     for i, cue in enumerate(cues):
         end = cue.end_sec
@@ -382,6 +418,18 @@ def _build_units(segments: list[TranscriptSegment]) -> list[_Unit]:
     return units
 
 
+def _mark_reactions(units: list[_Unit], segments: list[TranscriptSegment]) -> None:
+    """[Laughter] and [Applause] cues point at the line that was just said."""
+    times = sorted(s.start_sec for s in segments if _REACTION.search(s.text))
+    if not times:
+        return
+    k = 0
+    for unit in units:
+        while k < len(times) and times[k] < unit.start:
+            k += 1
+        unit.reaction = k < len(times) and times[k] <= unit.end + REACTION_WINDOW_SEC
+
+
 # --- 2. unit values ------------------------------------------------------------------------------
 
 
@@ -408,7 +456,7 @@ def _score_unit(unit: _Unit, punctuated: bool) -> None:
     unit.question = asks
     if asks:
         signals.add("question")
-        opener += 10.0 if unit.text.rstrip().endswith("?") else 6.5
+        opener += 10.0 if unit.text.rstrip().endswith("?") else 5.5
         interest += 2.0
     if _has(_MYTH, text):
         signals.add("myth")
@@ -445,6 +493,10 @@ def _score_unit(unit: _Unit, punctuated: bool) -> None:
     if _has(_CONTRAST, text):
         signals.add("contrast")
         interest += 1.0
+    if unit.reaction:
+        signals.add("reaction")
+        opener += 3.0
+        interest += 3.0
     if "!" in unit.text:
         interest += 0.5
 
@@ -513,6 +565,15 @@ def _score_window(
     # body
     interests = [u.interest for u in win]
     body = sum(interests) / len(interests) * 4.2 + max(interests) * 1.4
+    for unit in win:
+        for name in sorted(unit.signals & _BODY_SIGNALS):
+            if name not in signals:
+                signals.append(name)
+
+    # fluff after the last strong line only makes the Short longer, not better
+    strong = [k for k, u in enumerate(win) if u.interest >= STRONG_INTEREST]
+    if strong:
+        body -= 3.0 * (len(win) - 1 - strong[-1])
 
     # payoff: the idea is delivered, not just announced
     payoff = 0.0
@@ -558,14 +619,18 @@ def _score_window(
 
 
 def _build_candidates(units: list[_Unit]) -> list[_Candidate]:
-    """For every possible first unit keep its single best window."""
+    """For every first unit keep its best window in each length class.
+
+    Several lengths per start matter: the single best window of a start may swallow a
+    neighbour that is better, and a shorter one is then the only way to use both.
+    """
     best: list[_Candidate] = []
     n = len(units)
     for i in range(n):
         start = units[i].start
         stems: Counter[str] = Counter()
         repeated = 0
-        top: _Candidate | None = None
+        top: dict[int, _Candidate] = {}
         for j in range(i, n):
             duration = units[j].end - start
             if duration > MAX_WINDOW_SEC and j > i:
@@ -577,10 +642,10 @@ def _build_candidates(units: list[_Unit]) -> list[_Candidate]:
             if duration < MIN_WINDOW_SEC or duration > MAX_WINDOW_SEC:
                 continue
             score, signals = _score_window(units, i, j, repeated, len(stems))
-            if top is None or score > top.score + 1e-9:
-                top = _Candidate(i, j, start, units[j].end, score, signals)
-        if top is not None:
-            best.append(top)
+            bucket = sum(duration >= edge for edge in _LENGTH_CLASSES)
+            if bucket not in top or score > top[bucket].score + 1e-9:
+                top[bucket] = _Candidate(i, j, start, units[j].end, score, signals)
+        best.extend(top.values())
     return best
 
 
@@ -612,12 +677,13 @@ def _similarity(a: frozenset[str], b: frozenset[str]) -> float:
 def _select(units: list[_Unit], candidates: list[_Candidate], count: int) -> list[_Candidate]:
     """Greedy pick of the best windows: no overlaps, no near-duplicates of what is chosen."""
     chosen: list[_Candidate] = []
-    cache: dict[int, frozenset[str]] = {}
+    cache: dict[tuple[int, int], frozenset[str]] = {}
 
     def stems_of(c: _Candidate) -> frozenset[str]:
-        if c.first not in cache:
-            cache[c.first] = _window_stems(units, c)
-        return cache[c.first]
+        key = (c.first, c.last)
+        if key not in cache:
+            cache[key] = _window_stems(units, c)
+        return cache[key]
 
     pool = sorted(candidates, key=lambda c: (-c.score, c.start_sec))
     while len(chosen) < count:
@@ -641,6 +707,8 @@ def _select(units: list[_Unit], candidates: list[_Candidate], count: int) -> lis
             top_score = chosen[0].score
             if adjusted < EXTRA_SHORT_FLOOR or cand.score < EXTRA_SHORT_RELATIVE * top_score:
                 break
+        elif len(chosen) >= MIN_GUARANTEED and adjusted < ACCEPT_FLOOR:
+            break
         chosen.append(cand)
     return sorted((_trim_edges(units, c) for c in chosen), key=lambda c: (-c.score, c.start_sec))
 
@@ -745,8 +813,10 @@ _SIGNAL_TEXT = {
     "story": "рассказана как история",
     "emotion": "эмоциональная подача",
     "contrast": "есть противопоставление, которое держит внимание",
+    "reaction": "зал отреагировал смехом или аплодисментами",
 }
 _SIGNAL_ORDER = (
+    "reaction",
     "answer",
     "question",
     "myth",
@@ -759,6 +829,7 @@ _SIGNAL_ORDER = (
     "claim",
     "emotion",
     "contrast",
+    "reaction",
 )
 
 
@@ -783,7 +854,7 @@ def _make_title(
 def _make_reason(cand: _Candidate, win: list[_Unit], duration: float) -> str:
     signals = list(dict.fromkeys(cand.signals))
     if "answer" in signals:
-        signals.remove("question")  # "answer" already says it
+        signals = [x for x in signals if x != "question"]  # "answer" already says it
     if "myth" in signals or "mistake" in signals:
         signals = [x for x in signals if x != "claim"]
     reasons = [_SIGNAL_TEXT[s] for s in _SIGNAL_ORDER if s in signals][:3]
@@ -853,6 +924,7 @@ def analyze_segments(
 
     punctuated = _is_punctuated(segments)
     units = _build_units(segments)
+    _mark_reactions(units, segments)
     for unit in units:
         unit.stems = _content_stems(unit.norm)
         _score_unit(unit, punctuated)
