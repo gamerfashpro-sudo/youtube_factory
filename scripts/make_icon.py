@@ -1,4 +1,10 @@
-"""Generate the application icon (PNG and multi-size ICO) with Pillow.
+"""Build the application icon files from the artwork in assets/icon_source.png.
+
+Writes assets/icon.png (1024 px), assets/icon.ico (16-256 px, embedded in the exe) and
+src/youtube_factory/resources/icon.png (256 px, window icon).
+
+The artwork may come with dark corners instead of transparency, so the rounded-square
+shape is cut out here with a smooth mask.
 
 Usage: python scripts/make_icon.py
 Requires: pip install pillow
@@ -12,36 +18,36 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 SIZE = 1024
-SCALE = 4  # supersampling for smooth edges
-
-BG = (20, 20, 22, 255)
-VIOLET = (124, 92, 255, 255)
-AMBER = (255, 176, 32, 255)
+SCALE = 4  # supersampling for the smooth mask edge
+CORNER = 0.225  # corner radius as a share of the side, like Windows 11 / iOS icons
+INSET = 0.006  # trims the last dark pixels at the tile edge
 
 
-def draw_icon() -> Image.Image:
-    s = SIZE * SCALE
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    # Rounded dark tile.
-    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=int(s * 0.22), fill=BG)
-    # Tall 9:16 "phone" panel in violet, the Shorts format.
-    pw, ph = int(s * 0.44), int(s * 0.78)
-    px, py = (s - pw) // 2, (s - ph) // 2
-    d.rounded_rectangle((px, py, px + pw, py + ph), radius=int(s * 0.07), fill=VIOLET)
-    # Amber play triangle.
-    cx, cy = s // 2 + int(s * 0.012), s // 2
-    r = int(s * 0.115)
-    d.polygon([(cx - r * 0.8, cy - r), (cx - r * 0.8, cy + r), (cx + r * 1.1, cy)], fill=AMBER)
-    # Small amber "spark" dot in the corner of the panel.
-    dot = int(s * 0.022)
-    d.ellipse((px + pw - dot * 4, py + dot * 3, px + pw - dot * 2, py + dot * 5), fill=AMBER)
-    return img.resize((SIZE, SIZE), Image.LANCZOS)
+def rounded_mask(size: int) -> Image.Image:
+    s = size * SCALE
+    mask = Image.new("L", (s, s), 0)
+    inset = int(s * INSET)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (inset, inset, s - 1 - inset, s - 1 - inset), radius=int(s * CORNER), fill=255
+    )
+    return mask.resize((size, size), Image.LANCZOS)
+
+
+def build() -> Image.Image:
+    src = Image.open(ROOT / "assets" / "icon_source.png").convert("RGBA")
+    # The artwork has a dark margin around the lit tile; crop to the tile itself.
+    lit = src.convert("L").point(lambda v: 255 if v > 30 else 0)
+    left, top, right, bottom = lit.getbbox() or (0, 0, *src.size)
+    side = max(right - left, bottom - top)
+    cx, cy = (left + right) // 2, (top + bottom) // 2
+    box = (cx - side // 2, cy - side // 2, cx - side // 2 + side, cy - side // 2 + side)
+    art = src.crop(box).resize((SIZE, SIZE), Image.LANCZOS)
+    art.putalpha(rounded_mask(SIZE))
+    return art
 
 
 def main() -> None:
-    icon = draw_icon()
-    (ROOT / "assets").mkdir(exist_ok=True)
+    icon = build()
     resources = ROOT / "src" / "youtube_factory" / "resources"
     resources.mkdir(parents=True, exist_ok=True)
     icon.save(ROOT / "assets" / "icon.png")
