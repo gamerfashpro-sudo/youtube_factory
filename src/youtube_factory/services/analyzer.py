@@ -212,6 +212,11 @@ _DEPENDENT_STRONG = _rx(
 _DEPENDENT_WEAK = _rx(
     r"^(он|она|оно|они|его|ее|их|этот|эта|эти|там|тут|тогда|так|еще|также|значит|вот|кстати)\b"
 )
+# A sentence that only announces the next topic: it must not be the last line of a Short.
+_TRANSITION = re.compile(
+    r"^(а )?(теперь|дальше|далее|следующ\w+|перейд\w+|итак|now|next|so let.s)\b"
+)
+_ANAPHORA = re.compile(r"\b(это|этот|эта|эти|он|она|оно|они|его|ее|их|там|тот|та|те)\b")
 _DANGLING_END = frozenset(
     """
     и а но что чтобы как потому если или который в на с к по за для от из у о об же бы ли не то
@@ -463,6 +468,9 @@ def _score_unit(unit: _Unit, punctuated: bool) -> None:
         # just because it contains a number or an imperative.
         signals &= {"numbers"}
 
+    # "На самом деле это худшее…": "это" needs the sentence before it to mean anything
+    if _ANAPHORA.search(" ".join(text.split()[:5])) and "story" not in signals:
+        opener -= 8.0
     if _has(_DEPENDENT_STRONG, text) and "story" not in signals:
         opener -= 10.0
     elif _has(_DEPENDENT_WEAK, text) and "story" not in signals:
@@ -530,6 +538,8 @@ def _score_window(
         boundary -= 6.0
     if last.dead:
         boundary -= 8.0
+    if _TRANSITION.search(last.norm) and last is not first:
+        boundary -= 9.0
 
     pace = words / duration if duration > 0 else 0.0
     pace_points = 4.0 if 1.9 <= pace <= 3.6 else (1.0 if 1.4 <= pace <= 4.2 else -3.0)
@@ -640,7 +650,7 @@ def _trim_edges(units: list[_Unit], cand: _Candidate) -> _Candidate:
     first, last = cand.first, cand.last
     while (
         last > first
-        and units[last].dead >= 0.6
+        and (units[last].dead >= 0.6 or _TRANSITION.search(units[last].norm))
         and units[last - 1].end - units[first].start >= MIN_WINDOW_SEC
     ):
         last -= 1
@@ -690,11 +700,24 @@ def _display(unit: _Unit, punctuated: bool, limit: int) -> str:
     return _trim(text, limit)
 
 
+def _readable(win: list[_Unit], punctuated: bool) -> str:
+    """The words of a moment as a text a person can skim: capitals and full stops added."""
+    lines: list[str] = []
+    for u in win:
+        text = re.sub(r"\s+", " ", u.text).strip()
+        text = text[:1].upper() + text[1:]
+        if not text.endswith(_TERMINAL):
+            text += "?" if (u.question and not punctuated) else "."
+        lines.append(text)
+    return " ".join(lines)
+
+
 def _pick_title_unit(win: list[_Unit]) -> _Unit:
     def value(k: int, u: _Unit) -> float:
         length_ok = 1.5 if 25 <= len(u.text) <= 75 else (0.0 if len(u.text) <= 110 else -1.5)
         early = 1.2 if k == 0 else (0.6 if k < 3 else 0.0)
-        return u.interest + u.opener * 0.25 + length_ok + early - 6 * u.dead
+        teaser = 3.0 if _TRANSITION.search(u.norm) else 0.0
+        return u.interest + u.opener * 0.25 + length_ok + early - 6 * u.dead - teaser
 
     return max(enumerate(win), key=lambda kv: (value(*kv), -kv[0]))[1]
 
@@ -788,6 +811,7 @@ def _make_short(
     hook = _display(win[0], punctuated, 90)
     body = _sentence_case(text)
     description = _trim(body, 160) + " Полное видео — на канале."
+    excerpt = _readable(win, punctuated)
     tags = ["#shorts"] + [f"#{w}" for w in kws[:4]]
     return Short(
         start_sec=cand.start_sec,
@@ -798,6 +822,7 @@ def _make_short(
         hashtags=tags,
         score=int(round(cand.score)),
         reason=_make_reason(cand, win, duration),
+        excerpt=excerpt,
     )
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPropertyAnimation, QTimer, Signal
+from PySide6.QtCore import QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
 
 from youtube_factory import strings_ru as ru
@@ -14,6 +14,19 @@ from youtube_factory.ui.widgets.controls import CheckPill, Chip, GlassButton, ic
 from youtube_factory.ui.widgets.fields import GlassLineEdit, GlassTextEdit
 from youtube_factory.ui.widgets.glass import GlassPanel
 from youtube_factory.ui.widgets.viz import ProgressLine, ScoreRing, TimelineBar
+
+EXCERPT_PREVIEW_CHARS = 230
+
+
+def _preview(text: str) -> str:
+    """The first sentences of the moment, cut on a word."""
+    if len(text) <= EXCERPT_PREVIEW_CHARS:
+        return text
+    head = text[:EXCERPT_PREVIEW_CHARS]
+    end = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
+    if end >= EXCERPT_PREVIEW_CHARS * 0.5:
+        return head[: end + 1] + " …"
+    return head.rsplit(" ", 1)[0].rstrip(",;:-— ") + " …"
 
 
 class ShortCard(GlassPanel):
@@ -61,6 +74,20 @@ class ShortCard(GlassPanel):
         for w in (self.hook_label, self.title_label, self.desc_label, self.tags_label):
             root.addWidget(w)
         root.addWidget(self.reason_label)
+
+        # What is actually said in the moment, so it can be judged without downloading it.
+        self.excerpt_box = QWidget()
+        excerpt = QVBoxLayout(self.excerpt_box)
+        excerpt.setContentsMargins(0, 2, 0, 0)
+        excerpt.setSpacing(4)
+        excerpt.addWidget(make_label(ru.LABEL_EXCERPT, role="small"))
+        self.excerpt_label = make_label(wrap=True, role="muted")
+        excerpt.addWidget(self.excerpt_label)
+        self.excerpt_btn = GlassButton(ru.BTN_EXCERPT_MORE, "ghost", height=28)
+        excerpt.addWidget(self.excerpt_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(self.excerpt_box)
+        self._excerpt_open = False
+        self.excerpt_btn.clicked.connect(self._toggle_excerpt)
 
         self.edit_panel = QWidget()
         edit = QVBoxLayout(self.edit_panel)
@@ -150,8 +177,24 @@ class ShortCard(GlassPanel):
         set_paragraph(self.desc_label, s.description, 140)
         self.tags_label.setText(" ".join(s.hashtags))
         set_paragraph(self.reason_label, f"{ru.LABEL_REASON}: {s.reason}", 135)
+        self._show_excerpt()
         self.fav_btn.set_active(s.is_favorite, animate=animate_fav)
         self.fav_btn.setToolTip(ru.TIP_UNFAVORITE if s.is_favorite else ru.TIP_FAVORITE)
+
+    def _show_excerpt(self) -> None:
+        text = self.short.excerpt.strip()
+        self.excerpt_box.setVisible(bool(text))
+        if not text:
+            return
+        long = len(text) > EXCERPT_PREVIEW_CHARS
+        shown = text if (self._excerpt_open or not long) else _preview(text)
+        set_paragraph(self.excerpt_label, shown, 135)
+        self.excerpt_btn.setVisible(long)
+        self.excerpt_btn.setText(ru.BTN_EXCERPT_LESS if self._excerpt_open else ru.BTN_EXCERPT_MORE)
+
+    def _toggle_excerpt(self) -> None:
+        self._excerpt_open = not self._excerpt_open
+        self._show_excerpt()
 
     def set_clip_state(self, state: str, text: str = "", fraction: float = 0.0) -> None:
         """state: idle, queued, working, done or failed."""

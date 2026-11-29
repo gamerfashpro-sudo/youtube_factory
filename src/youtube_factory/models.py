@@ -43,6 +43,7 @@ class Short:
     is_edited: bool = False
     id: int | None = None
     analysis_id: int | None = None
+    excerpt: str = ""  # what is said in the moment, readable text
 
     def __post_init__(self) -> None:
         self.score = max(0, min(100, int(self.score)))

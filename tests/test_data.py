@@ -36,6 +36,13 @@ def test_save_and_get_roundtrip(repo):
     assert loaded.shorts[1].hashtags == ["#shorts"]
 
 
+def test_excerpt_is_stored_and_loaded(repo):
+    analysis = make_analysis(1)
+    analysis.shorts[0].excerpt = "Что-то сказано. Ещё что-то."
+    loaded = repo.get(repo.save(analysis).id)
+    assert loaded.shorts[0].excerpt == "Что-то сказано. Ещё что-то."
+
+
 def test_get_missing_returns_none(repo):
     assert repo.get(999) is None
 
@@ -126,3 +133,23 @@ def test_paths_use_override(tmp_path, monkeypatch):
 def test_stub_reports_unavailable():
     with pytest.raises(IntegrationUnavailableError):
         YouTubeApiStub().fetch("dQw4w9WgXcQ")
+
+
+def test_old_database_gets_the_excerpt_column_without_losing_shorts(tmp_path):
+    p = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(p)
+    conn.executescript(db.SCHEMA_V1)
+    conn.execute("PRAGMA user_version = 1")
+    conn.execute(
+        "INSERT INTO analyses (created_at, mode, video_id, url)"
+        " VALUES ('2026-01-01T00:00:00', 'manual', 'a', 'u')"
+    )
+    conn.execute(
+        "INSERT INTO shorts (analysis_id, start_sec, end_sec, hook, title, description, score)"
+        " VALUES (1, 0, 30, 'h', 't', 'd', 50)"
+    )
+    conn.commit()
+    conn.close()
+    conn = db.connect(p)
+    row = conn.execute("SELECT hook, excerpt FROM shorts").fetchone()
+    assert (row["hook"], row["excerpt"]) == ("h", "")

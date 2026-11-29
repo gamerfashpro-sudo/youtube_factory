@@ -36,7 +36,11 @@ CREATE INDEX idx_shorts_analysis ON shorts(analysis_id);
 CREATE INDEX idx_analyses_created ON analyses(created_at DESC);
 """
 
-MIGRATIONS = [SCHEMA_V1]
+SCHEMA_V2 = """
+ALTER TABLE shorts ADD COLUMN excerpt TEXT NOT NULL DEFAULT '';
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2]
 
 
 def connect(path: Path | str) -> sqlite3.Connection:

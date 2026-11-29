@@ -33,6 +33,7 @@ def _row_to_short(row: sqlite3.Row) -> Short:
         hashtags=json.loads(row["hashtags"]),
         score=row["score"],
         reason=row["reason"],
+        excerpt=row["excerpt"],
         is_favorite=bool(row["is_favorite"]),
         is_edited=bool(row["is_edited"]),
     )
@@ -69,8 +70,8 @@ class AnalysisRepository:
     def _insert_short(self, s: Short, position: int) -> int:
         cur = self._conn.execute(
             "INSERT INTO shorts (analysis_id, position, start_sec, end_sec, hook, title,"
-            " description, hashtags, score, reason, is_favorite, is_edited)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " description, hashtags, score, reason, is_favorite, is_edited, excerpt)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 s.analysis_id,
                 position,
@@ -84,6 +85,7 @@ class AnalysisRepository:
                 s.reason,
                 int(s.is_favorite),
                 int(s.is_edited),
+                s.excerpt,
             ),
         )
         return int(cur.lastrowid)

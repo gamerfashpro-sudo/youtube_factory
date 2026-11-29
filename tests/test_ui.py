@@ -513,3 +513,28 @@ def test_stop_button_shows_that_it_is_stopping_and_recovers(qtbot, window):
         gate.set()
     assert window.results.clips_btn.isEnabled()
     assert window.results.clips_btn.text() == ru.BTN_MAKE_ALL
+
+
+def test_card_shows_what_is_said_and_expands(qtbot, window):
+    run_demo(qtbot, window)
+    card = window.results._cards[0]
+    assert not card.excerpt_box.isHidden()
+    long_text = " ".join(["Это длинное предложение о важном."] * 20)
+    card.short.excerpt = long_text
+    card.refresh()
+    assert card.excerpt_btn.text() == ru.BTN_EXCERPT_MORE
+    assert "…" in card.excerpt_label.text() and long_text not in card.excerpt_label.text()
+    card.excerpt_btn.click()
+    assert card.excerpt_btn.text() == ru.BTN_EXCERPT_LESS
+    assert card.excerpt_label.text().count("Это длинное") == 20
+    card.short.excerpt = ""
+    card.refresh()
+    assert card.excerpt_box.isHidden()
+
+
+def test_short_text_has_no_expand_button(qtbot, window):
+    run_demo(qtbot, window)
+    card = window.results._cards[0]
+    card.short.excerpt = "Совсем коротко."
+    card.refresh()
+    assert card.excerpt_btn.isHidden()

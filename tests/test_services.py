@@ -280,3 +280,24 @@ def test_long_video_is_analysed_quickly():
     shorts = analyzer.analyze_segments(segs)
     assert time.perf_counter() - started < 8
     assert 5 <= len(shorts) <= 10
+
+
+def test_every_short_carries_a_readable_text_of_what_is_said():
+    _data, shorts = _ranked(False)  # auto-captions: no capitals, no full stops
+    for s in shorts:
+        assert s.excerpt[:1].isupper() and s.excerpt.rstrip().endswith((".", "!", "?"))
+        assert len(s.excerpt) > 60
+
+
+def test_a_moment_includes_the_setup_its_first_sentence_refers_to():
+    # "На самом деле это худшее…" is meaningless without "Есть миф, что нужно выпускать каждый день"
+    data, shorts = _ranked(True)
+    rng = data.ranges["good_myth"]
+    mine = [s for s in shorts if corpus.overlap((s.start_sec, s.end_sec), rng) > 10]
+    assert mine and mine[0].excerpt.lower().startswith("есть миф")
+
+
+def test_a_moment_never_ends_by_announcing_the_next_topic():
+    for s in analyzer.analyze_segments(demo.demo_segments()):
+        last_line = s.excerpt.rstrip(".!? ").split(". ")[-1].lower()
+        assert not last_line.startswith(("теперь", "дальше", "далее", "итак")), s.excerpt
