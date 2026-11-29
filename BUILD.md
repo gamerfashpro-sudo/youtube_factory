@@ -67,7 +67,7 @@ python scripts\make_icon.py
 
 ## Release via GitHub Actions
 
-Pushing a tag such as `v0.2.0` runs `.github\workflows\build-release.yml`, which builds the exe and attaches it to a GitHub Release. The tag must match `__version__` in `src\youtube_factory\__init__.py`, otherwise the workflow fails.
+Pushing a tag such as `v0.2.1` runs `.github\workflows\build-release.yml`, which builds the exe and attaches it to a GitHub Release. The tag must match `__version__` in `src\youtube_factory\__init__.py`, otherwise the workflow fails.
 
 ## Runtime tools
 

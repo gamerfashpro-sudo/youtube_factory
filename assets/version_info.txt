@@ -18,12 +18,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'YouTube Factory'),
           StringStruct('FileDescription', 'YouTube Factory - Shorts ideas generator'),
-          StringStruct('FileVersion', '0.2.0.0'),
+          StringStruct('FileVersion', '0.2.1.0'),
           StringStruct('InternalName', 'YouTubeFactory'),
           StringStruct('LegalCopyright', 'MIT License'),
           StringStruct('OriginalFilename', 'YouTubeFactory.exe'),
           StringStruct('ProductName', 'YouTube Factory'),
-          StringStruct('ProductVersion', '0.2.0.0')
+          StringStruct('ProductVersion', '0.2.1.0')
         ]
       )
     ]),

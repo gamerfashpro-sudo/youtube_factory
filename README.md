@@ -19,7 +19,7 @@
 ## Скачать и установить
 
 1. Откройте страницу [Releases](https://github.com/gamerfashpro-sudo/youtube_factory/releases).
-2. Скачайте файл `YouTubeFactory-v0.2.0-windows-x64.exe`.
+2. Скачайте файл `YouTubeFactory-v0.2.1-windows-x64.exe`.
 3. Запустите его двойным щелчком. Установка не нужна.
 
 Файл пока не имеет цифровой подписи, поэтому Windows SmartScreen может показать предупреждение «Windows защитила ваш компьютер». Нажмите «Подробнее», затем «Выполнить в любом случае». Контрольную сумму SHA-256 можно сверить с указанной в описании релиза.
@@ -72,7 +72,7 @@ The script lints, tests, builds with PyInstaller, runs a smoke test and writes `
 
 ## Environment variables
 
-Version 0.2.0 needs no keys: transcripts and videos are fetched with yt-dlp, and ffmpeg and Deno are downloaded once on first use (pinned versions, SHA-256 verified). The variables below are reserved for future integrations. Secrets are read only from Windows environment variables or a local `.env` file, never from the source code. See [.env.example](.env.example).
+Version 0.2.1 needs no keys: transcripts and videos are fetched with yt-dlp, and ffmpeg and Deno are downloaded once on first use (pinned versions, SHA-256 verified). The variables below are reserved for future integrations. Secrets are read only from Windows environment variables or a local `.env` file, never from the source code. See [.env.example](.env.example).
 
 | Variable | Purpose |
 | --- | --- |
