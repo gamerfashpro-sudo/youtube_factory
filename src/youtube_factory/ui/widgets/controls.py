@@ -190,6 +190,11 @@ class GlassButton(QAbstractButton):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(g)
             p.drawRoundedRect(rect, radius, radius)
+            gloss = QLinearGradient(rect.topLeft(), rect.center())  # soft sheen on the upper half
+            gloss.setColorAt(0.0, QColor(255, 255, 255, int(52 + 14 * h)))
+            gloss.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.setBrush(gloss)
+            p.drawRoundedRect(rect.adjusted(1, 1, -1, -rect.height() / 2), radius - 1, radius - 1)
             edge = QLinearGradient(rect.topLeft(), rect.bottomLeft())
             edge.setColorAt(0.0, QColor(255, 255, 255, int(110 + 60 * h)))
             edge.setColorAt(1.0, QColor(255, 255, 255, 24))

@@ -24,7 +24,7 @@ def _paint_field(p: QPainter, rect: QRectF, focus: float, radius: float) -> None
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
     if focus > 0.01:
-        paint_inner_glow(p, rect, radius, pal.accent_hi, 12, int((70 if pal.dark else 55) * focus))
+        paint_inner_glow(p, rect, radius, pal.accent_hi, 11, int((46 if pal.dark else 36) * focus))
 
 
 class GlassLineEdit(QLineEdit):

@@ -46,7 +46,7 @@ class ScoreRing(QWidget):
         p.drawEllipse(r)
         sweep = -360.0 * (self._score / 100.0) * self._fill.value
         if sweep:
-            for extra, alpha in ((8.0, 26), (4.0, 46)):  # bloom under the arc
+            for extra, alpha in ((7.0, 18), (3.5, 32)):  # bloom under the arc
                 glow = QPen(with_alpha(pal.amber, alpha if pal.dark else alpha // 2), w + extra)
                 glow.setCapStyle(Qt.PenCapStyle.RoundCap)
                 p.setPen(glow)
@@ -279,7 +279,7 @@ class ProgressLine(QWidget):
             return
         fill = QRectF(0, 3, max(width, 6.0), 6)
         tone = {"failed": pal.danger, "done": pal.success}.get(self.kind, pal.accent_hi)
-        paint_glow(p, fill, 3, tone, 3, 120 if pal.dark else 80)
+        paint_glow(p, fill, 3, tone, 3, 80 if pal.dark else 56)
         p.setPen(Qt.PenStyle.NoPen)
         if self.kind == "failed":
             p.setBrush(pal.danger)

@@ -110,11 +110,12 @@ class GlowHalo(QWidget):
         pal = theme.p
         hover = b._hover.value  # noqa: SLF001 - the halo is a part of the button
         press = b._press.value  # noqa: SLF001
-        base, lift = (84, 96) if pal.dark else (60, 70)
+        base, lift = (58, 72) if pal.dark else (40, 52)  # clearly there, but soft
         alpha = int((base + lift * hover) * (1.0 - 0.35 * press))
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         inner = QRectF(self.rect()).adjusted(HALO_MARGIN, HALO_MARGIN, -HALO_MARGIN, -HALO_MARGIN)
         radius = 12.0 if b.height() > 36 else 10.0
-        paint_glow(p, inner, radius, pal.accent_hi, HALO_MARGIN * (0.8 + 0.2 * hover), alpha)
+        p.translate(0, 2.5)  # sits a little lower than the button, like a shadow
+        paint_glow(p, inner, radius, pal.accent_hi, HALO_MARGIN * (0.75 + 0.2 * hover), alpha)
         p.end()

@@ -57,7 +57,7 @@ class EmptyArt(QWidget):
             p.drawRoundedRect(ring, s * 0.3 + extra / 2, s * 0.3 + extra / 2)
 
         tile = QRectF(-s / 2, -s / 2, s, s)
-        paint_glow(p, tile, s * 0.3, pal.accent_hi, 20, 78 if pal.dark else 52)
+        paint_glow(p, tile, s * 0.3, pal.accent_hi, 18, 52 if pal.dark else 36)
         paint_glass(p, tile, s * 0.3, strength=1.6, tint=with_alpha(pal.accent, 52))
         size = s * 0.42
         paint_icon(p, self._icon, QRectF(-size / 2, -size / 2, size, size), pal.accent_hi, 1.8)
